@@ -7,7 +7,7 @@
 
 ### Keep your Obsidian vault lightweight.
 
-**Paste an image, and NotePix automatically uploads it to GitHub and replaces the local file with a fast hosted link** — so your notes stay small, fast, and portable. Public or private repos, encrypted token storage, desktop & mobile.
+**Paste an image, PDF, or MP3, and NotePix automatically uploads it to GitHub and replaces the local file with a fast hosted link** — so your notes stay small, fast, and portable. Public or private repos, encrypted token storage, desktop & mobile.
 
 [![Built for Obsidian](https://img.shields.io/badge/Built%20for-Obsidian-7B68EE.svg?style=for-the-badge&logo=obsidian&logoColor=white)](https://obsidian.md)
 [![Release](https://img.shields.io/github/v/release/AyushParkara/NotePix?display_name=tag&style=for-the-badge&sort=semver)](https://github.com/AyushParkara/NotePix/releases/)
@@ -55,28 +55,28 @@ anyone who found my account could see all of them — and I had no guarantee the
 would even stick around (plenty have shut down). I didn't want my notes' images living
 somewhere I didn't control.
 
-NotePix fixes that. It uploads your pasted images to **your own GitHub repository** —
-which can be **private** — and replaces the local file with a hosted link. Your images
-live in storage *you* own and control, public only if you choose, and your vault stays
-lightweight, fast to sync, and portable.
+NotePix fixes that. It uploads your pasted images, PDFs, and MP3s to **your own GitHub
+repository** — which can be **private** — and replaces the local file with a hosted link.
+Your attachments live in storage *you* own and control, public only if you choose, and
+your vault stays lightweight, fast to sync, and portable.
 
 ## ✨ Features
 
 The essentials:
 
-- **📋 Paste-and-go** — paste or drag an image into a note; NotePix uploads it and swaps in the hosted link automatically.
+- **📋 Paste-and-go** — paste or drag an image, PDF, or MP3 into a note; NotePix uploads it and swaps in the hosted link automatically. PDFs open in an inline viewer and MP3s in an audio player in both Reading View and Live Preview (private repos load through authenticated fetch, like images).
 - **🔒 Public *or* private repos** — private images render on the fly (Reading View **and** Live Preview) via authenticated fetch. **Auto** mode detects your repo's privacy and picks the right link format.
 - **🔑 Encrypted token storage** — your GitHub token is encrypted with AES-GCM (never stored in plain text unless you explicitly choose to); unlocked once per session with a master password.
 - **📱 Desktop & mobile** — works on Obsidian Desktop and Mobile (Android/iOS), including the mobile attachment button.
-- **🗑️ Delete safely** — right-click any NotePix image to delete it from **GitHub and the note**, with a guard that warns if it's used in other notes.
+- **🗑️ Delete safely** — right-click any NotePix image or attachment to delete it from **GitHub and the note**, with a guard that warns if it's used in other notes.
 
 <details>
 <summary><b>More features</b> (click to expand)</summary>
 
-- **Upload existing images** — run *"Upload all local images in current note"* to upload every already-embedded local image in one pass (uploads first, then rewrites the note once — no clobbered links).
-- **Multi-select delete** — tick several images from a checklist and delete them together.
-- **Find orphaned images** — review repo images no note or canvas references anymore, and delete only the ones you pick (report-only; never auto-deletes).
-- **Right-click Copy** — copy the actual image (private or public), or copy the URL (public/CDN only).
+- **Upload existing attachments** — run *"Upload all local images and attachments in current note"* to upload every already-embedded local image, PDF, or MP3 in one pass (uploads first, then rewrites the note once — no clobbered links).
+- **Multi-select delete** — tick several images or attachments from a checklist and delete them together.
+- **Find orphaned attachments** — review repo files no note or canvas references anymore, and delete only the ones you pick (report-only; never auto-deletes).
+- **Right-click Copy** — copy the actual image (private or public), or copy the URL (public/CDN only). For PDF/MP3 embeds, right-click to copy the URL or delete the file.
 - **jsDelivr CDN (optional)** — for public repos, serve images via the fast jsDelivr CDN; commands convert a note's links between raw and CDN. Auto-disabled for private repos.
 - **Note-path storage (optional)** — mirror each note's vault path in the repo instead of one global folder.
 - **Heading-based filenames (optional)** — name uploads after the note/heading (e.g. `MyNote-Setup-1.png`) instead of a timestamp.
@@ -91,7 +91,7 @@ The essentials:
 <details open>
 <summary><b>Step 1 — Create a GitHub repository</b></summary>
 
-Create a [new GitHub repository](https://github.com/new) to store your images. Name it
+Create a [new GitHub repository](https://github.com/new) to store your files. Name it
 anything (e.g. `obsidian-assets`). It can be **public** or **private** — NotePix
 supports both.
 </details>
@@ -136,18 +136,19 @@ Open **Settings → NotePix** and fill in:
 | **Repository Name** | The repo you created in Step 1. | `obsidian-assets` |
 | **Repository Visibility** | **Auto** detects privacy and picks the right link format. Public/Private force behavior. | `Auto` |
 | **Branch Name** | The branch to upload to. | `main` |
-| **Folder Path in Repository** | Directory inside the repo for images (a `/` is added automatically). | `assets/` |
+| **Folder Path in Repository** | Directory inside the repo for attachments (a `/` is added automatically). | `assets/` |
 | **Delete Local File** | Delete the vault copy after a successful upload. | `false` |
-| **Use jsDelivr CDN** | *(Optional)* Serve public-repo images via the CDN. | `false` |
-| **Image storage layout** | `Global folder` or `Mirror note path`. | `Global` |
-| **Name images after note/heading** | *(Optional)* `MyNote-1.png` instead of a timestamp. | `false` |
+| **Use jsDelivr CDN for public files** | *(Optional)* Serve public-repo files via the CDN. | `false` |
+| **Storage layout in repository** | `Global folder` or `Mirror note path`. | `Global` |
+| **Name attachments after note/heading** | *(Optional)* `MyNote-1.png` instead of a timestamp. | `false` |
+| **File types to upload** | Toggle **Images**, **PDF**, and **MP3** uploads on or off. Disabled types stay local and are left to Obsidian. | all on |
 
 **Encryption (recommended):**
 1. Toggle **Enable Encryption** on.
 2. Enter a strong **Master Password** (*never saved anywhere*).
 3. Paste your **PAT**, then click **Save Encrypted Token**.
 
-You're set — the next image you paste will upload automatically. ✅
+You're set — the next image, PDF, or MP3 you paste will upload automatically. ✅
 </details>
 
 ## 🧰 Commands
@@ -156,13 +157,15 @@ Open the Command Palette (`Ctrl/Cmd + P`) and search **“NotePix”**:
 
 | Command | What it does |
 | :--- | :--- |
-| **Upload all local images in current note** | Uploads every local image embedded in the active note and replaces the links. |
-| **Delete images in current note (multi-select)** | Checklist of the note's images; delete selected ones from GitHub + note. |
-| **Find orphaned images on GitHub** | Lists repo images no note/canvas references; pick which to delete. |
-| **Convert image links in note to jsDelivr CDN** | Rewrites the note's public image links to CDN format. |
-| **Convert image links in note to GitHub raw** | Rewrites the note's public image links back to raw GitHub format. |
+| **Upload all local images and attachments in current note** | Uploads every local image, PDF, or MP3 embedded in the active note and replaces the links. |
+| **Delete attachments in current note (multi-select)** | Checklist of the note's images/PDFs/MP3s; delete selected ones from GitHub + note. |
+| **Find orphaned attachments on GitHub** | Lists repo images/PDFs/MP3s no note/canvas references; pick which to delete. |
+| **Convert attachment links in note to jsDelivr CDN** | Rewrites the note's public attachment links to CDN format. |
+| **Convert attachment links in note to GitHub raw** | Rewrites the note's public attachment links back to raw GitHub format. |
 
-You can also **right-click an image** (editor or rendered) for **Copy image**, **Copy URL** (public only), and **Delete image (GitHub + note)**.
+You can also **right-click an image or attachment** (editor or rendered) for **Copy image**, **Copy URL** (public only), and **Delete (GitHub + note)**.
+
+> **Good to know:** PDF and MP3 uploads use GitHub's Contents API, so each file must be **100 MB or smaller**. PDFs and MP3s are stored in the same repo folder as images; private repos render them the same way as private images. The inline PDF viewer and audio player are provided by NotePix, so notes with PDF/MP3 embeds need the plugin enabled to render them inline.
 
 ## ⚙️ How it Works
 

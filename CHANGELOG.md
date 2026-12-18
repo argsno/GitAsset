@@ -5,6 +5,22 @@ All notable changes to NotePix are documented here.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+- **PDF and MP3 uploads** — paste or add PDF/MP3 attachments and NotePix uploads them
+to the configured GitHub repo, replaces the local link, and renders them inline
+(PDF viewer / audio player) in Reading View and Live Preview. Private repos use the
+same authenticated in-memory fetch as private images.
+- Upload-all, multi-select delete, orphan review, and link conversion now include
+PDF/MP3 attachments.
+- **Configurable upload types** — Settings → NotePix → *File types to upload* now has
+  independent toggles for images, PDFs, and MP3s. Disabled types are left to Obsidian
+  instead of being uploaded; existing hosted links still render.
+
+### Changed
+- GitHub Contents API uploads are capped at 100 MB with a clear notice.
+
 ## [1.5.1] — 2026-07-15
 
 Fully backward-compatible. New options are opt-in and default off.

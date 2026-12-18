@@ -30,6 +30,38 @@ function escapeRegex(value) {
 // Platform detection
 const isMobile = !!(import_obsidian.Platform && import_obsidian.Platform.isMobile);
 
+// Attachment types NotePix can upload. Images keep their existing native path;
+// PDFs and MP3s share the upload pipeline and get media-specific rendering.
+const NOTEPIX_IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
+const NOTEPIX_MEDIA_EXTENSIONS = ["pdf", "mp3"];
+const NOTEPIX_UPLOAD_EXTENSIONS = [...NOTEPIX_IMAGE_EXTENSIONS, ...NOTEPIX_MEDIA_EXTENSIONS];
+const NOTEPIX_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // GitHub Contents API limit
+
+function getAttachmentKind(extension) {
+    const ext = String(extension || "").toLowerCase();
+    if (NOTEPIX_IMAGE_EXTENSIONS.includes(ext)) return "image";
+    if (ext === "pdf") return "pdf";
+    if (ext === "mp3") return "audio";
+    return null;
+}
+
+function getAttachmentFileExtension(file) {
+    const name = String(file?.name || "");
+    const dot = name.lastIndexOf(".");
+    if (dot > 0 && dot < name.length - 1) return name.slice(dot + 1).toLowerCase();
+    const type = String(file?.type || "").toLowerCase();
+    if (type === "application/pdf") return "pdf";
+    if (type === "audio/mpeg" || type === "audio/mp3") return "mp3";
+    if (type.startsWith("image/")) {
+        const sub = type.slice("image/".length).split(";")[0].trim();
+        if (sub === "jpeg" || sub === "pjpeg") return "jpg";
+        if (sub === "svg+xml") return "svg";
+        if (NOTEPIX_IMAGE_EXTENSIONS.includes(sub)) return sub;
+        return "png";
+    }
+    return "";
+}
+
 // CodeMirror 6 view classes for Live Preview rendering (issue #6). Obsidian
 // overloads require("@codemirror/*") at runtime to return its own internal
 // instances, so no bundling is needed. Wrapped in try/catch so the plugin still
@@ -107,6 +139,11 @@ var DEFAULT_SETTINGS = {
     repoVisibility: 'auto',
     repoHistory: [],
     uploadOnPaste: 'always',
+    // File types NotePix may upload. Turn a type off to keep those files local;
+    // already-hosted links still render normally.
+    uploadImages: true,
+    uploadPdf: true,
+    uploadMp3: true,
     localImageFolder: 'notepix-local',
     uploadImageFolder: 'notepix-uploads',
     autoUpload: true,
@@ -164,11 +201,33 @@ var MyPlugin = class extends import_obsidian.Plugin {
         this._mismatchNoticeShown = false;
         this._lastRenderTokenNoticeAt = 0;
         this.failedImageFetches = new Map();
+        this.mediaFetchInFlight = new Map();
         this.pendingLegacyMigrations = new Map();
         this.pendingLegacyMigrationTimers = new Map();
         this.repoListCache = null;
         this.legacyResolvedRepoByKey = new Map();
         this.legacyUnresolvedUntil = new Map();
+    }
+    isUploadTypeEnabled(kind) {
+        if (kind === 'image') return this.settings?.uploadImages !== false;
+        if (kind === 'pdf') return this.settings?.uploadPdf !== false;
+        if (kind === 'audio') return this.settings?.uploadMp3 !== false;
+        return false;
+    }
+    isUploadExtensionEnabled(extension) {
+        return this.isUploadTypeEnabled(getAttachmentKind(extension));
+    }
+    getEnabledUploadExtensions() {
+        return NOTEPIX_UPLOAD_EXTENSIONS.filter(ext => this.isUploadExtensionEnabled(ext));
+    }
+    isPastedFileSupported(file) {
+        const kind = getAttachmentKind(getAttachmentFileExtension(file));
+        if (kind) return this.isUploadTypeEnabled(kind);
+        const type = String(file?.type || "").toLowerCase();
+        if (type.startsWith("image/")) return this.isUploadTypeEnabled("image");
+        if (type === "application/pdf") return this.isUploadTypeEnabled("pdf");
+        if (type === "audio/mpeg" || type === "audio/mp3") return this.isUploadTypeEnabled("audio");
+        return false;
     }
     getVaultFolderPaths() {
         const res = [];
@@ -550,7 +609,8 @@ var MyPlugin = class extends import_obsidian.Plugin {
         };
     }
     async promptUploadConfirmation(file) {
-        const modal = new ConfirmationModal(this.app, "Upload Image?", `Do you want to upload ${file.name} to GitHub?`);
+        const label = getAttachmentKind(file?.extension) === 'image' ? 'Image' : 'File';
+        const modal = new ConfirmationModal(this.app, `Upload ${label}?`, `Do you want to upload ${file.name} to GitHub?`);
         return await modal.open();
     }
     async onload() {
@@ -577,8 +637,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
             } catch (_) { /* ignore mobile integration errors */ }
         }
 
-        // Register the processor that will handle our custom image URLs
+        // Register the processors that handle our custom image / media URLs
         this.registerMarkdownPostProcessor(this.postProcessImages.bind(this));
+        this.registerMarkdownPostProcessor(this.postProcessMedia.bind(this));
 
         // Issue #6: render private (v2) images in Live Preview (edit mode).
         // Inactive (no-op) if CM6 view classes are unavailable; Reading View
@@ -590,11 +651,11 @@ var MyPlugin = class extends import_obsidian.Plugin {
             console.error("NotePix: failed to register Live Preview extension", e);
         }
 
-        // Command: upload images that are ALREADY embedded in the current note.
+        // Command: upload attachments that are ALREADY embedded in the current note.
         // Additive feature (issue #8): does not change paste/drag/auto-upload flows.
         this.addCommand({
             id: 'upload-all-local-images-in-note',
-            name: 'Upload all local images in current note',
+            name: 'Upload all local images and attachments in current note',
             editorCallback: (editor, view) => {
                 const activeFile = view?.file;
                 if (!activeFile) {
@@ -614,8 +675,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     const lineText = editor.getLine(cursor.line);
                     const found = this.findManagedEmbedOnLine(lineText, cursor.ch);
                     if (!found) return; // no NotePix image here → no menu item
+                    const label = this.getMediaKind(found.urlRaw) ? "attachment" : "image";
                     menu.addItem((item) => {
-                        item.setTitle("NotePix: Delete image (GitHub + note)")
+                        item.setTitle(`NotePix: Delete ${label} (GitHub + note)`)
                             .setIcon("trash")
                             .onClick(() => this.handleDeleteImageAtCursor(editor, view));
                     });
@@ -625,40 +687,40 @@ var MyPlugin = class extends import_obsidian.Plugin {
             })
         );
 
-        // Issue #7: command to find and review orphaned GitHub images (report-only).
+        // Issue #7: command to find and review orphaned GitHub files (report-only).
         this.addCommand({
             id: 'find-orphan-images',
-            name: 'Find orphaned images on GitHub (review before deleting)',
+            name: 'Find orphaned attachments on GitHub (review before deleting)',
             callback: () => this.findOrphanImages()
         });
 
-        // Issue #7: multi-select delete — checklist of the current note's images.
+        // Issue #7: multi-select delete — checklist of the current note's attachments.
         this.addCommand({
             id: 'delete-images-in-note',
-            name: 'Delete images in current note (multi-select)',
+            name: 'Delete attachments in current note (multi-select)',
             editorCallback: () => this.openMultiDeleteForActiveNote()
         });
 
-        // Optional extra: convert image link format in the current note (public).
+        // Optional extra: convert attachment link format in the current note (public).
         this.addCommand({
             id: 'convert-note-links-to-cdn',
-            name: 'Convert image links in note to jsDelivr CDN',
+            name: 'Convert attachment links in note to jsDelivr CDN',
             editorCallback: (editor, view) => {
                 if (view?.file) this.convertNoteLinkFormat(view.file, 'cdn');
             }
         });
         this.addCommand({
             id: 'convert-note-links-to-raw',
-            name: 'Convert image links in note to GitHub raw',
+            name: 'Convert attachment links in note to GitHub raw',
             editorCallback: (editor, view) => {
                 if (view?.file) this.convertNoteLinkFormat(view.file, 'raw');
             }
         });
-        // One-shot: auto-detect repo mode and fix all image links in the note to
+        // One-shot: auto-detect repo mode and fix all attachment links in the note to
         // the format that actually works (private=v2, public+CDN=cdn, else raw).
         this.addCommand({
             id: 'fix-note-links-for-repo-mode',
-            name: 'Fix image links to working format for this repo',
+            name: 'Fix attachment links to working format for this repo',
             editorCallback: (editor, view) => {
                 if (view?.file) this.fixNoteLinksToWorkingFormat(view.file);
             }
@@ -673,8 +735,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         this.registerEvent(
             this.app.vault.on("create", async (file) => {
                 if (!(file instanceof import_obsidian.TFile)) return;
-                const imageExtensions = ["png", "jpg", "jpeg", "gif", "bmp", "svg"];
-                if (!imageExtensions.includes(file.extension.toLowerCase())) return;
+                if (!this.isUploadExtensionEnabled(file.extension)) return;
 
                 const filePathNorm = file.path.replace(/\\\\/g, "/");
                 // Portable local folders (opt-in): never auto-upload anything inside a
@@ -801,13 +862,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (!files || files.length === 0) {
             return;
         }
-        const imageFile = Array.from(files).find(file => file.type.startsWith("image/"));
-        if (!imageFile) {
+        const attachmentFile = Array.from(files).find(file => this.isPastedFileSupported(file));
+        if (!attachmentFile) {
             return;
         }
 
         // Portable local folders (opt-in): if the active note is inside a designated
-        // main folder, keep the image LOCAL (never upload). Checked first, returns
+        // main folder, keep the file LOCAL (never upload). Checked first, returns
         // before any GitHub/upload logic.
         const activeViewForPortable = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
         const portableMain = activeViewForPortable?.file
@@ -815,14 +876,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
             : null;
         if (portableMain) {
             evt.preventDefault();
-            await this.saveImagePortable(imageFile, portableMain);
+            await this.saveImagePortable(attachmentFile, portableMain);
             return;
         }
 
         // If uploadOnPaste is 'always', just upload and finish.
         if (this.settings.uploadOnPaste === 'always') {
             evt.preventDefault();
-            await this.uploadPastedImage(imageFile);
+            await this.uploadPastedImage(attachmentFile);
             return;
         }
 
@@ -830,26 +891,30 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (this.settings.uploadOnPaste === 'ask') {
             evt.preventDefault(); // Take control of the paste event.
 
-            const modal = new ConfirmationModal(this.app, "Upload Image?", "Do you want to upload this image to GitHub?");
+            const modal = new ConfirmationModal(this.app, "Upload file?", `Do you want to upload ${attachmentFile.name || 'this file'} to GitHub?`);
             const confirmed = await modal.open();
 
             if (confirmed) {
                 // If confirmed, proceed with the upload.
-                await this.uploadPastedImage(imageFile);
+                await this.uploadPastedImage(attachmentFile);
             } else {
-                // If not confirmed, save the image locally.
-                await this.saveImageLocally(imageFile);
+                // If not confirmed, save the file locally.
+                await this.saveImageLocally(attachmentFile);
             }
         }
         // If uploadOnPaste is set to something else, do nothing and let Obsidian handle it.
     }
 
     async uploadPastedImage(imageFile) {
-        // Save the image into the configured upload folder, so watcher logic is consistent
+        if (Number(imageFile?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+            new import_obsidian.Notice(`${imageFile.name || 'File'} is too large: GitHub's Contents API supports files up to 100 MB.`, 8000);
+            return;
+        }
+        // Save the file into the configured upload folder, so watcher logic is consistent
         const arrayBuffer = await imageFile.arrayBuffer();
         const activeView = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
         if (!activeView) {
-            new import_obsidian.Notice("Cannot process image: No active editor view.");
+            new import_obsidian.Notice("Cannot process file: No active editor view.");
             return;
         }
 
@@ -863,7 +928,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         } catch { }
 
         const noteName = activeView.file ? activeView.file.basename : 'Untitled';
-        const extension = imageFile.name.split('.').pop() || 'png';
+        const extension = getAttachmentFileExtension(imageFile) || 'png';
         let i = 1;
         let newFilePath;
         do {
@@ -910,7 +975,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const arrayBuffer = await imageFile.arrayBuffer();
         const activeView = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
         if (!activeView) {
-            new import_obsidian.Notice("Cannot save image: No active editor view.");
+            new import_obsidian.Notice("Cannot save file: No active editor view.");
             return;
         }
 
@@ -930,7 +995,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         }
 
         const noteName = activeView.file ? activeView.file.basename : 'Untitled';
-        const extension = imageFile.name.split('.').pop() || 'png';
+        const extension = getAttachmentFileExtension(imageFile) || 'png';
 
         let i = 1;
         let newFilePath;
@@ -947,14 +1012,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
         activeView.editor.replaceSelection(`![[${newFile.path}]]`);
     }
 
-    // --- Portable local folders: save a pasted image locally, never uploaded ---
+    // --- Portable local folders: save a pasted file locally, never uploaded ---
     // Stores in "<mainFolder>/<photos>/NoteName-N.ext" and inserts a relative (or
     // wikilink) link so the whole folder is movable. mainFolder is the normalized
     // designated folder the active note lives in (from getPortableMainFolderForNote).
     async saveImagePortable(imageFile, mainFolder) {
         const activeView = this.app.workspace.getActiveViewOfType(import_obsidian.MarkdownView);
         if (!activeView || !activeView.file) {
-            new import_obsidian.Notice("Cannot save image: No active editor view.");
+            new import_obsidian.Notice("Cannot save file: No active editor view.");
             return;
         }
         const notePath = this.normalizeVaultPath(activeView.file.path);
@@ -963,7 +1028,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         await this.ensureFolderExists(photosDir);
 
         const noteName = activeView.file.basename || 'Untitled';
-        const extension = (imageFile.name && imageFile.name.split('.').pop()) || 'png';
+        const extension = getAttachmentFileExtension(imageFile) || 'png';
 
         // NoteName-1, NoteName-2, ... (collision-safe against what's already there)
         let i = 1;
@@ -1138,7 +1203,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
         const ownerRe = escapeRegex(user);
         const rawConfiguredUserRegex = new RegExp(
-            `raw\\.githubusercontent\\.com\\/${ownerRe}\\/[^\\s/]+\\/[^\\s)]+\\.(?:png|jpe?g|gif|bmp|svg|webp|avif)(?:\\?[^\\s)]*)?`,
+            `raw\\.githubusercontent\\.com\\/${ownerRe}\\/[^\\s/]+\\/[^\\s)]+\\.(?:png|jpe?g|gif|bmp|svg|webp|avif|pdf|mp3)(?:\\?[^\\s)]*)?`,
             'i'
         );
         return rawConfiguredUserRegex.test(content);
@@ -1386,6 +1451,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
             new import_obsidian.Notice("GitHub User and Repo Name must be configured.");
             return;
         }
+        if (Number(file?.stat?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+            new import_obsidian.Notice(`${file.name} is too large: GitHub's Contents API supports files up to 100 MB.`, 8000);
+            return;
+        }
         const token = await this.getToken();
         if (!token) return;
         const uploadNotice = new import_obsidian.Notice(`Uploading ${file.name} to GitHub...`, 0);
@@ -1404,7 +1473,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const filePath = joinRepoPath(this.getRepoFolderForNote(activeNotePath), newFileName);
             const apiUrl = `https://api.github.com/repos/${this.settings.githubUser}/${this.settings.repoName}/contents/${this.encodeRepoPath(filePath)}`;
             const requestBody = {
-                message: `feat: Add image '${newFileName}' from Obsidian`,
+                message: `feat: Add '${newFileName}' from Obsidian`,
                 content: base64Data,
                 branch: this.settings.branchName
             };
@@ -1430,7 +1499,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 const encBranch = encodeURIComponent(this.settings.branchName);
                 const encPath = filePath.split('/').map(encodeURIComponent).join('/');
                 finalUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
-                new import_obsidian.Notice("Private image link created.");
+                new import_obsidian.Notice("Private file link created.");
             } else if (this.settings.repoVisibility === 'auto') {
                 // Auto mode: detect repo privacy and decide
                 const detectedPrivacy = await this.getRepoPrivacy();
@@ -1440,7 +1509,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     const encBranch = encodeURIComponent(this.settings.branchName);
                     const encPath = filePath.split('/').map(encodeURIComponent).join('/');
                     finalUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
-                    new import_obsidian.Notice("Private repo detected. Private image link created.");
+                    new import_obsidian.Notice("Private repo detected. Private file link created.");
                 } else {
                     // Public or unknown — use raw (or CDN if enabled & known-public).
                     finalUrl = this.buildPublicImageUrl(filePath, detectedPrivacy);
@@ -1508,6 +1577,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // linkMode is resolved once per batch so we never re-prompt mid-loop.
     // index keeps filenames unique within a single batch (timestamps alone can collide).
     async uploadSingleImageReturningUrl(file, token, linkMode, index = 0, notePath = "") {
+        if (Number(file?.stat?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+            throw new Error("file is larger than GitHub's 100 MB Contents API limit");
+        }
         const timestamp = new Date().toISOString().replace(/[-:.]/g, "");
         const suffix = index > 0 ? `-${index}` : "";
         const newFileName = `${timestamp}${suffix}.${file.extension}`;
@@ -1516,7 +1588,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const filePath = joinRepoPath(this.getRepoFolderForNote(notePath), newFileName);
         const apiUrl = `https://api.github.com/repos/${this.settings.githubUser}/${this.settings.repoName}/contents/${this.encodeRepoPath(filePath)}`;
         const requestBody = {
-            message: `feat: Add image '${newFileName}' from Obsidian`,
+            message: `feat: Add '${newFileName}' from Obsidian`,
             content: base64Data,
             branch: this.settings.branchName
         };
@@ -1662,13 +1734,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return { linkPath, alt };
     }
 
-    // Resolve image embeds to TFiles, preserving caption/size as markdown alt text.
+    // Resolve attachment embeds to TFiles, preserving caption/size as markdown alt text.
     // Returns one entry per distinct source occurrence: { source, file, alt }.
     // `source` is the exact note text (replaced verbatim); `alt` is what to place
     // before the URL so ![caption|200](url) keeps the original display. Already
-    // remote links (http/https/obsidian) and non-image targets are skipped.
+    // remote links (http/https/obsidian) and unsupported targets are skipped.
     collectLocalImageEmbeds(content, activeFile) {
-        const imageExtensions = ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
+        const attachmentExtensions = this.getEnabledUploadExtensions();
         const entries = [];
         const seenSources = new Set();
 
@@ -1696,7 +1768,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const decoded = (() => { try { return decodeURIComponent(linkPath); } catch (_) { return linkPath; } })();
             const dest = this.app.metadataCache.getFirstLinkpathDest(decoded, activeFile.path);
             if (!(dest instanceof import_obsidian.TFile)) continue;
-            if (!imageExtensions.includes((dest.extension || '').toLowerCase())) continue;
+            if (!attachmentExtensions.includes((dest.extension || '').toLowerCase())) continue;
 
             seenSources.add(source);
             entries.push({ source, file: dest, alt: alt || '' });
@@ -1711,7 +1783,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             return;
         }
         if (!(activeFile instanceof import_obsidian.TFile) || !activeFile.path.endsWith('.md')) {
-            new import_obsidian.Notice("Open a markdown note to upload its images.");
+            new import_obsidian.Notice("Open a markdown note to upload its attachments.");
             return;
         }
 
@@ -1725,14 +1797,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
         try {
             snapshot = startFromEditor ? startView.editor.getValue() : await this.app.vault.read(activeFile);
         } catch (e) {
-            new import_obsidian.Notice("Could not read the note to scan for images.");
+            new import_obsidian.Notice("Could not read the note to scan for attachments.");
             console.error("NotePix: uploadAll read error:", e);
             return;
         }
 
         const entries = this.collectLocalImageEmbeds(snapshot, activeFile);
         if (entries.length === 0) {
-            new import_obsidian.Notice("No local images found to upload in this note.");
+            new import_obsidian.Notice("No local attachments found to upload in this note.");
             return;
         }
 
@@ -1743,7 +1815,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         }
 
         const linkMode = await this.resolveBatchLinkMode();
-        const progress = new import_obsidian.Notice(`Uploading 0/${uniqueFiles.size} image(s)...`, 0);
+        const progress = new import_obsidian.Notice(`Uploading 0/${uniqueFiles.size} file(s)...`, 0);
         const urlByPath = new Map();
         let done = 0;
         let failed = 0;
@@ -1757,12 +1829,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 console.error(`NotePix: failed to upload ${file.name}`, e);
                 new import_obsidian.Notice(`Failed to upload ${file.name}: ${e.message}`, 6000);
             }
-            progress.setMessage(`Uploading ${done + failed}/${uniqueFiles.size} image(s)...`);
+            progress.setMessage(`Uploading ${done + failed}/${uniqueFiles.size} file(s)...`);
         }
         progress.hide();
 
         if (urlByPath.size === 0) {
-            new import_obsidian.Notice("No images were uploaded. Note left unchanged.");
+            new import_obsidian.Notice("No files were uploaded. Note left unchanged.");
             return;
         }
 
@@ -1831,13 +1903,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
             }
         } catch (e) {
             console.error("NotePix: uploadAll write error:", e);
-            new import_obsidian.Notice("Images uploaded, but updating the note failed. Links left unchanged.", 8000);
+            new import_obsidian.Notice("Files uploaded, but updating the note failed. Links left unchanged.", 8000);
             return;
         }
 
         const summary = failed > 0
-            ? `Uploaded ${done}/${uniqueFiles.size} image(s), ${failed} failed.`
-            : `Uploaded ${done} image(s) and updated the note.`;
+            ? `Uploaded ${done}/${uniqueFiles.size} file(s), ${failed} failed.`
+            : `Uploaded ${done} file(s) and updated the note.`;
         new import_obsidian.Notice(summary);
 
         // Honor deleteLocal: only remove files whose link was actually replaced.
@@ -2273,7 +2345,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     "Accept": "application/vnd.github.v3+json"
                 },
                 body: JSON.stringify({
-                    message: `chore: Delete image '${path}' via NotePix`,
+                    message: `chore: Delete file '${path}' via NotePix`,
                     sha: shaResult.sha,
                     branch
                 }),
@@ -2455,7 +2527,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const cursor = editor.getCursor();
         const lineText = editor.getLine(cursor.line);
         const found = this.findManagedEmbedOnLine(lineText, cursor.ch);
-        if (!found) { new import_obsidian.Notice("No NotePix image found at the cursor."); return; }
+        if (!found) { new import_obsidian.Notice("No NotePix attachment found at the cursor."); return; }
 
         // Resolve repo for legacy links if possible (BP-9).
         let ref = this.canonicalizeImageRef(found.urlRaw);
@@ -2465,7 +2537,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 ? this.legacyResolvedRepoByKey.get(`${ref.owner}|${ref.branch}|${ref.path}`) : null;
             if (legacyRepo) ref = this.canonicalizeImageRef(found.urlRaw, legacyRepo);
         }
-        if (!ref) { new import_obsidian.Notice("Could not understand this image link."); return; }
+        if (!ref) { new import_obsidian.Notice("Could not understand this link."); return; }
         await this.deleteImageByRef(ref, file);
     }
 
@@ -2474,10 +2546,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // shows the right modal, executes, and reports. `file` is the note to unlink
     // from (best-effort: the active note).
     async deleteImageByRef(ref, file) {
-        if (!ref) { new import_obsidian.Notice("Could not understand this image link."); return; }
+        if (!ref) { new import_obsidian.Notice("Could not understand this link."); return; }
         if (ref.ambiguous) {
             await new ConfirmationModal(this.app, "Can't determine the GitHub file",
-                "This is a legacy link without repository info, so NotePix can't safely tell which GitHub file to delete. Open the image once so it resolves, then try again.").open();
+                "This is a legacy link without repository info, so NotePix can't safely tell which GitHub file to delete. Open the file once so it resolves, then try again.").open();
             return;
         }
         if (!file) {
@@ -2504,9 +2576,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const res = await this.executeImageDeletion(ref, file, others, token, scope);
         switch (res.status) {
             case 'unlinkedHere':
-                new import_obsidian.Notice("Removed the image link from this note."); break;
+                new import_obsidian.Notice("Removed the file link from this note."); break;
             case 'deleted': {
-                let msg = `Deleted image from GitHub and removed ${res.removed} link(s).`;
+                let msg = `Deleted file from GitHub and removed ${res.removed} link(s).`;
                 if (res.unlinkFailures && res.unlinkFailures.length) {
                     msg += ` Couldn't update: ${res.unlinkFailures.join(', ')}.`;
                 }
@@ -2521,7 +2593,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 new import_obsidian.Notice(why, 8000); break;
             }
             case 'inFlight':
-                new import_obsidian.Notice("Already deleting this image."); break;
+                new import_obsidian.Notice("Already deleting this file."); break;
             case 'unlinkFailed':
                 new import_obsidian.Notice("Could not update the note (it may have changed). Nothing deleted."); break;
             default:
@@ -2591,7 +2663,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             progress.setMessage(`Deleting ${i + 1}/${items.length}...`);
         }
         progress.hide();
-        let summary = `Deleted ${deleted} image(s).`;
+        let summary = `Deleted ${deleted} file(s).`;
         if (skipped) summary += ` Skipped ${skipped} still used elsewhere.`;
         if (failed) summary += ` ${failed} failed.`;
         new import_obsidian.Notice(summary, failed ? 8000 : 4000);
@@ -2610,7 +2682,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         } catch (_) { new import_obsidian.Notice("Could not read the note."); return; }
 
         const items = this.collectManagedImagesInNote(content);
-        if (items.length === 0) { new import_obsidian.Notice("No NotePix images found in this note."); return; }
+        if (items.length === 0) { new import_obsidian.Notice("No NotePix attachments found in this note."); return; }
         new MultiDeleteModal(this.app, this, file, items).open();
     }
 
@@ -2639,7 +2711,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (!owner || !repo || !token) return { ok: false, reason: 'config', images: [] };
 
         const folders = this.getManagedRepoFolders();
-        const imageExt = /\.(png|jpe?g|gif|bmp|svg|webp|avif)$/i;
+        const imageExt = /\.(png|jpe?g|gif|bmp|svg|webp|avif|pdf|mp3)$/i;
         // Recursive tree of the branch in one call (GitHub returns up to 100k entries).
         const url = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/git/trees/${encodeURIComponent(branch)}?recursive=1`;
         let response;
@@ -2719,7 +2791,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         }
         const token = await this.getToken();
         if (!token) return;
-        const notice = new import_obsidian.Notice("Scanning repository and vault for orphaned images...", 0);
+        const notice = new import_obsidian.Notice("Scanning repository and vault for orphaned files...", 0);
         let result;
         try { result = await this.computeOrphanImages(token); }
         catch (e) { notice.hide(); console.error('NotePix: orphan scan failed', e); new import_obsidian.Notice("Orphan scan failed."); return; }
@@ -2728,11 +2800,11 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const why = result.reason === 'rateLimited' ? "GitHub rate limit reached — try again later."
                 : result.reason === 'forbidden' ? "Your token can't read the repo tree."
                 : result.reason === 'config' ? "Repository not configured."
-                : `Could not list repo images (${result.reason}).`;
+                : `Could not list repo files (${result.reason}).`;
             new import_obsidian.Notice(why, 7000); return;
         }
         if (result.orphans.length === 0) {
-            new import_obsidian.Notice("No orphaned images found — every managed image is still referenced."); return;
+            new import_obsidian.Notice("No orphaned files found — every managed file is still referenced."); return;
         }
         // Present for review; OrphanReviewModal handles per-item selection + deletion.
         new OrphanReviewModal(this.app, this, result.orphans, result.truncated).open();
@@ -2764,7 +2836,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         progress.hide();
         new import_obsidian.Notice(failed > 0
             ? `Deleted ${deleted} orphan(s), ${failed} failed.`
-            : `Deleted ${deleted} orphaned image(s) from GitHub.`);
+            : `Deleted ${deleted} orphaned file(s) from GitHub.`);
     }
 
     // --- Optional extra: convert image link FORMAT in note text ---
@@ -2845,8 +2917,8 @@ var MyPlugin = class extends import_obsidian.Plugin {
             new import_obsidian.Notice("Could not convert links."); return;
         }
         new import_obsidian.Notice(count > 0
-            ? `Converted ${count} image link(s) to ${targetFormat === 'cdn' ? 'jsDelivr CDN' : 'GitHub raw'}.`
-            : "No convertible public image links found in this note.");
+            ? `Converted ${count} file link(s) to ${targetFormat === 'cdn' ? 'jsDelivr CDN' : 'GitHub raw'}.`
+            : "No convertible public file links found in this note.");
     }
 
     // Decide the correct link format for the CURRENT repo mode, then normalize all
@@ -2885,13 +2957,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
             }
         } catch (e) {
             console.error("NotePix: fix links failed", e);
-            new import_obsidian.Notice("Could not fix image links."); return;
+            new import_obsidian.Notice("Could not fix file links."); return;
         }
         const label = targetFormat === 'v2' ? 'private (v2)'
             : targetFormat === 'cdn' ? 'jsDelivr CDN' : 'GitHub raw';
         new import_obsidian.Notice(count > 0
-            ? `Fixed ${count} image link(s) to ${label} format for this repo.`
-            : `No image links needed fixing (already in ${label} format, or none found).`);
+            ? `Fixed ${count} file link(s) to ${label} format for this repo.`
+            : `No file links needed fixing (already in ${label} format, or none found).`);
     }
 
     // Compute character ranges covered by fenced (``` ```) or indented code
@@ -2951,6 +3023,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const token = this.getRenderTokenNoPrompt();
         for (const img of imgs) {
             const src = img.getAttribute('src') || '';
+
+            // PDF/MP3 embeds need a player / PDF viewer, not an <img>.
+            if (this.getMediaKind(src)) {
+                this.decorateMediaImage(img, src, { allowPrompt: false });
+                continue;
+            }
 
             // Case 1: private notepix link → fetch bytes + swap src (needs token).
             if (src.startsWith('obsidian://notepix/')) {
@@ -3253,6 +3331,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     img.setAttribute("src", recovered);
                 }
 
+                // PDF/MP3 links are rendered by postProcessMedia, not as images.
+                if (this.getMediaKind(src)) continue;
+
                 if (src.startsWith("obsidian://notepix/")) {
                     const afterPrefix = src.substring("obsidian://notepix/".length);
                     if (afterPrefix.startsWith("v2/")) {
@@ -3536,6 +3617,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
                                 src = recovered;
                                 addedImg.setAttribute('src', recovered);
                             }
+                            if (this.getMediaKind(src)) {
+                                this.decorateMediaImage(addedImg, src, { allowPrompt: false });
+                                continue;
+                            }
                             if (!src.startsWith('obsidian://notepix/')) continue;
                             const afterPrefix = src.substring("obsidian://notepix/".length);
                             if (afterPrefix.startsWith("v2/")) {
@@ -3569,6 +3654,317 @@ var MyPlugin = class extends import_obsidian.Plugin {
         } finally {
             this.isHandlingAction = false;
         }
+    }
+
+    // --- PDF / MP3 attachment rendering ---
+    // Uploaded media links use the same markdown embed shape as images
+    // (`![alt](url)`), so upload, delete, orphan and link-conversion code keep
+    // working. Obsidian itself renders those as broken <img> elements for remote
+    // files, so Preview/Live Preview swap them for a real player or PDF viewer.
+
+    getMediaKind(value) {
+        if (!value) return null;
+        let str = String(value).trim();
+        try { str = decodeURIComponent(str); } catch (_) { /* keep raw string */ }
+        str = str.split('#')[0].split('?')[0].toLowerCase();
+        if (str.endsWith('.pdf')) return 'pdf';
+        if (str.endsWith('.mp3')) return 'audio';
+        return null;
+    }
+
+    classifyManagedMediaSrc(src) {
+        if (!src || typeof src !== 'string') return null;
+        const kind = this.getMediaKind(src);
+        if (!kind) return null;
+
+        let ref = null;
+        if (src.startsWith('obsidian://notepix/v2/')) {
+            ref = this.canonicalizeImageRef(src);
+            if (!ref || ref.ambiguous) return null;
+        } else if (/^https?:\/\//i.test(src)) {
+            ref = this.canonicalizeImageRef(src);
+            if (!ref || ref.ambiguous) return null;
+            if (ref.kind !== 'raw' && ref.kind !== 'cdn') return null;
+            const cfgUser = (this.settings.githubUser || '').trim().toLowerCase();
+            if (!cfgUser || String(ref.owner || '').trim().toLowerCase() !== cfgUser) return null;
+        } else {
+            return null;
+        }
+
+        const refKind = this.getMediaKind(ref.path);
+        if (!refKind || refKind !== kind) return null;
+        return { ref, kind: refKind, originalUrl: src };
+    }
+
+    async getRenderTokenForMedia(allowPrompt) {
+        if (this.decryptedToken) return this.decryptedToken;
+        if (!this.settings.useEncryption) {
+            return (this.settings.plainToken || '').trim() || null;
+        }
+        if (!allowPrompt) return null;
+        if (!this.settings.encryptedToken) return null;
+        return await this.getToken();
+    }
+
+    buildDirectMediaUrl(ref) {
+        if (!ref || ref.ambiguous) return null;
+        if (ref.kind !== 'raw' && ref.kind !== 'cdn') return null;
+        const owner = encodeURIComponent(ref.owner || '');
+        const repo = encodeURIComponent(ref.repo || '');
+        const branch = this.encodeRepoPath(ref.branch || '');
+        const path = this.encodeRepoPath(ref.path || '');
+        if (ref.kind === 'cdn') {
+            return `https://cdn.jsdelivr.net/gh/${owner}/${repo}@${branch}/${path}`;
+        }
+        return `https://raw.githubusercontent.com/${owner}/${repo}/${branch}/${path}`;
+    }
+
+    // Resolve a PDF/MP3 reference to a typed in-memory blob URL. Public raw/CDN
+    // links are fetched directly without needing a token; private v2 links (and
+    // raw links to now-private repos) fall back to the authenticated Contents API.
+    async resolveMediaBlobUrl(ref, kind, getToken) {
+        if (!ref || ref.ambiguous) return null;
+        if (!this.imageCache) this.imageCache = new Map();
+        if (!this.failedImageFetches) this.failedImageFetches = new Map();
+        if (!this.mediaFetchInFlight) this.mediaFetchInFlight = new Map();
+
+        const cacheKey = `${ref.owner}/${ref.repo}/${ref.branch}/${ref.path}`.replace(/\\/g, '/');
+        if (this.imageCache.has(cacheKey)) return this.imageCache.get(cacheKey);
+        const failTs = this.failedImageFetches.get(cacheKey) || 0;
+        if (failTs && (Date.now() - failTs) < 30 * 1000) return null;
+        if (this.mediaFetchInFlight.has(cacheKey)) return this.mediaFetchInFlight.get(cacheKey);
+
+        const promise = (async () => {
+            const markFailed = () => {
+                this.failedImageFetches.set(cacheKey, Date.now());
+                return null;
+            };
+            let bytes = null;
+            const directUrl = this.buildDirectMediaUrl(ref);
+            if (directUrl) {
+                try {
+                    const response = await fetch(directUrl, { method: 'GET' });
+                    if (response.ok) bytes = await response.arrayBuffer();
+                } catch (_) { /* try authenticated API below */ }
+            }
+
+            if (!bytes) {
+                let token = null;
+                try { token = typeof getToken === 'function' ? await getToken() : null; } catch (_) { token = null; }
+                if (!token) return markFailed();
+                const apiUrl = `https://api.github.com/repos/${encodeURIComponent(ref.owner)}/${encodeURIComponent(ref.repo)}/contents/${this.encodeRepoPath(ref.path)}?ref=${encodeURIComponent(ref.branch)}`;
+                try {
+                    let response = await fetch(apiUrl, {
+                        method: 'GET',
+                        headers: { "Authorization": `token ${token}`, "Accept": "application/vnd.github.v3.raw" }
+                    });
+                    if (response.ok) {
+                        bytes = await response.arrayBuffer();
+                    } else {
+                        response = await fetch(apiUrl, {
+                            method: 'GET',
+                            headers: { "Authorization": `token ${token}`, "Accept": "application/vnd.github.v3+json" }
+                        });
+                        if (response.ok) {
+                            const meta = await response.json();
+                            if (meta && typeof meta.content === 'string' && meta.content.length > 0) {
+                                const raw = atob(meta.content.replace(/\n/g, ''));
+                                const arr = new Uint8Array(raw.length);
+                                for (let i = 0; i < raw.length; i++) arr[i] = raw.charCodeAt(i);
+                                bytes = arr.buffer;
+                            }
+                        }
+                    }
+                } catch (_) { return markFailed(); }
+            }
+            if (!bytes) return markFailed();
+
+            const mime = kind === 'pdf' ? 'application/pdf' : 'audio/mpeg';
+            const blob = new Blob([bytes], { type: mime });
+            const blobUrl = URL.createObjectURL(blob);
+            this.imageCache.set(cacheKey, blobUrl);
+            this.failedImageFetches.delete(cacheKey);
+            return blobUrl;
+        })();
+
+        this.mediaFetchInFlight.set(cacheKey, promise);
+        try { return await promise; } finally { this.mediaFetchInFlight.delete(cacheKey); }
+    }
+
+    postProcessMedia(element, context) {
+        if (!element || typeof element.querySelectorAll !== 'function') return;
+        const images = Array.from(element.querySelectorAll('img'));
+        if (images.length === 0) return;
+
+        let allowPrompt = true;
+        try {
+            const hoverPopover = (this.app && this.app.renderContext) ? this.app.renderContext.hoverPopover : null;
+            const activeLeaf = this.app.workspace.activeLeaf;
+            const contextEl = context?.containerEl;
+            const leafEl = activeLeaf?.containerEl;
+            const isInActiveLeaf = !!(leafEl && contextEl && leafEl.contains(contextEl));
+            const isHover = !!hoverPopover || (contextEl ? !isInActiveLeaf : false);
+            allowPrompt = !isHover;
+        } catch (_) { /* assume active document */ }
+
+        for (const img of images) {
+            const src = img.getAttribute('src');
+            if (!src || !this.getMediaKind(src)) continue;
+            this.decorateMediaImage(img, src, { allowPrompt });
+        }
+    }
+
+    createMediaWrapper(kind, label) {
+        const wrap = document.createElement('div');
+        wrap.className = `notepix-media-embed notepix-media-${kind}`;
+        wrap.setAttribute('data-notepix-media', kind);
+        if (label) wrap.setAttribute('aria-label', label);
+        const status = document.createElement('div');
+        status.className = 'notepix-media-status';
+        status.textContent = kind === 'pdf' ? 'Loading PDF…' : 'Loading audio…';
+        wrap.appendChild(status);
+        return wrap;
+    }
+
+    decorateMediaImage(img, src, options = {}) {
+        if (!img || !src) return false;
+        const info = this.classifyManagedMediaSrc(src);
+        if (!info) return false;
+
+        const existingHost = (typeof img.closest === 'function') ? img.closest('.image-embed') : null;
+        if (existingHost) {
+            if (existingHost.dataset?.notepixMediaKind) return true;
+        } else if (img.dataset?.notepixMediaKind) {
+            return true;
+        }
+
+        const label = img.getAttribute('alt') || (info.kind === 'pdf' ? 'PDF attachment' : 'Audio attachment');
+        const wrapper = this.createMediaWrapper(info.kind, label);
+        const allowPrompt = !!options.allowPrompt;
+        const getTokenFn = () => this.getRenderTokenForMedia(allowPrompt);
+
+        if (existingHost) {
+            existingHost.dataset.notepixMediaKind = info.kind;
+            existingHost.classList.add('notepix-media-host');
+            const imageWrapper = existingHost.querySelector('.image-wrapper');
+            if (imageWrapper) imageWrapper.style.display = 'none';
+            else img.style.display = 'none';
+            existingHost.insertBefore(wrapper, existingHost.firstChild);
+        } else {
+            img.dataset.notepixMediaKind = info.kind;
+            img.replaceWith(wrapper);
+        }
+        this.attachMediaContextMenu(wrapper, src, info.ref);
+        this.loadMediaIntoWrapper(wrapper, info, getTokenFn);
+        return true;
+    }
+
+    async loadMediaIntoWrapper(wrapper, info, getTokenFn) {
+        const { ref, kind } = info;
+        const directUrl = this.buildDirectMediaUrl(ref);
+
+        if (kind === 'audio') {
+            const audio = document.createElement('audio');
+            audio.controls = true;
+            audio.preload = 'metadata';
+            audio.className = 'notepix-audio-player';
+            const showAudio = (url) => {
+                wrapper.replaceChildren(audio);
+                audio.src = url;
+            };
+            if (directUrl) {
+                let fallbackTried = false;
+                audio.addEventListener('error', async () => {
+                    if (fallbackTried) {
+                        this.showMediaError(wrapper, 'audio');
+                        return;
+                    }
+                    fallbackTried = true;
+                    let blobUrl = null;
+                    try { blobUrl = await this.resolveMediaBlobUrl(ref, 'audio', getTokenFn); } catch (_) { blobUrl = null; }
+                    if (blobUrl) {
+                        audio.src = blobUrl;
+                        audio.load();
+                    } else {
+                        this.showMediaError(wrapper, 'audio');
+                    }
+                });
+                showAudio(directUrl);
+                return;
+            }
+            let blobUrl = null;
+            try { blobUrl = await this.resolveMediaBlobUrl(ref, 'audio', getTokenFn); } catch (_) { blobUrl = null; }
+            if (blobUrl) showAudio(blobUrl);
+            else this.showMediaError(wrapper, 'audio');
+            return;
+        }
+
+        // PDFs: jsDelivr serves application/pdf and allows framing; raw GitHub
+        // sends X-Frame-Options: deny, so everything else is framed from bytes.
+        if (ref.kind === 'cdn' && directUrl) {
+            this.renderPdfViewer(wrapper, directUrl, info);
+            return;
+        }
+        let blobUrl = null;
+        try { blobUrl = await this.resolveMediaBlobUrl(ref, 'pdf', getTokenFn); } catch (_) { blobUrl = null; }
+        if (blobUrl) this.renderPdfViewer(wrapper, blobUrl, info);
+        else this.showMediaError(wrapper, 'pdf');
+    }
+
+    renderPdfViewer(wrapper, src, info) {
+        const iframe = document.createElement('iframe');
+        iframe.className = 'notepix-pdf-viewer';
+        iframe.setAttribute('frameborder', '0');
+        iframe.setAttribute('title', info?.ref?.path?.split('/').pop() || 'PDF attachment');
+        iframe.src = src;
+        wrapper.replaceChildren(iframe);
+    }
+
+    showMediaError(wrapper, kind) {
+        if (!wrapper) return;
+        wrapper.classList.add('is-error');
+        let status = wrapper.querySelector('.notepix-media-status');
+        if (!status) {
+            status = document.createElement('div');
+            status.className = 'notepix-media-status';
+            wrapper.replaceChildren(status);
+        }
+        status.textContent = kind === 'pdf'
+            ? 'Could not load PDF. Check NotePix token and repository access.'
+            : 'Could not load audio. Check NotePix token and repository access.';
+    }
+
+    attachMediaContextMenu(el, originalUrl, ref) {
+        if (!el || el.dataset?.notepixMediaMenu === '1') return;
+        el.dataset.notepixMediaMenu = '1';
+        el.addEventListener('contextmenu', (evt) => {
+            if (!ref || ref.ambiguous) return;
+            evt.preventDefault();
+            evt.stopPropagation();
+            const menu = new import_obsidian.Menu();
+            const publicUrl = this.publicUrlForRef(ref);
+            if (publicUrl) {
+                menu.addItem((item) => {
+                    item.setTitle("Copy URL")
+                        .setIcon("link")
+                        .onClick(async () => {
+                            try {
+                                await navigator.clipboard.writeText(publicUrl);
+                                new import_obsidian.Notice("File URL copied.");
+                            } catch (_) {
+                                new import_obsidian.Notice("Could not copy URL.");
+                            }
+                        });
+                });
+                menu.addSeparator?.();
+            }
+            menu.addItem((item) => {
+                item.setTitle("NotePix: Delete attachment (GitHub + note)")
+                    .setIcon("trash")
+                    .onClick(() => this.deleteImageByRef(ref, null));
+            });
+            menu.showAtMouseEvent(evt);
+        });
     }
 
     // NEW: clean, filename-friendly replacement that also uses pending placeholders
@@ -3974,16 +4370,16 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         }));
 
         new import_obsidian.Setting(containerEl)
-            .setName("Use jsDelivr CDN for public images")
-            .setDesc("Optional. When ON and the repository is public, new uploads use fast cached CDN links (cdn.jsdelivr.net) instead of raw GitHub links. Automatically ignored for private repos — jsDelivr cannot serve private repositories. Use the 'Convert image links' commands to migrate existing notes.")
+            .setName("Use jsDelivr CDN for public files")
+            .setDesc("Optional. When ON and the repository is public, new uploads use fast cached CDN links (cdn.jsdelivr.net) instead of raw GitHub links. Automatically ignored for private repos — jsDelivr cannot serve private repositories. Use the 'Convert attachment links' commands to migrate existing notes.")
             .addToggle((toggle) => toggle.setValue(this.plugin.settings.useCdn).onChange(async (value) => {
                 this.plugin.settings.useCdn = value;
                 await this.plugin.saveSettings();
             }));
 
         new import_obsidian.Setting(containerEl)
-            .setName("Image storage layout in repository")
-            .setDesc("Optional. 'Global folder' stores all images in the folder path above. 'Mirror note path' stores each note's images in a repo folder matching the note's location (folder/note name), under the base folder below. Only affects NEW uploads.")
+            .setName("Storage layout in repository")
+            .setDesc("Optional. 'Global folder' stores all attachments in the folder path above. 'Mirror note path' stores each note's attachments in a repo folder matching the note's location (folder/note name), under the base folder below. Only affects NEW uploads.")
             .addDropdown(dropdown => dropdown
                 .addOption('global', 'Global folder (default)')
                 .addOption('byNotePath', 'Mirror note path')
@@ -4008,8 +4404,8 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         }
 
         new import_obsidian.Setting(containerEl)
-            .setName("Name images after the note / heading")
-            .setDesc("Optional. When ON, a pasted image is named after the note (e.g. 'MyNote-1.png'), or 'Note-Heading-1.png' when pasted under a heading, instead of a timestamp. Readable and stable across reorders.")
+            .setName("Name attachments after the note / heading")
+            .setDesc("Optional. When ON, a pasted image/PDF/MP3 is named after the note (e.g. 'MyNote-1.png'), or 'Note-Heading-1.png' when pasted under a heading, instead of a timestamp. Readable and stable across reorders.")
             .addToggle((toggle) => toggle.setValue(this.plugin.settings.headingBasedNaming).onChange(async (value) => {
                 this.plugin.settings.headingBasedNaming = value;
                 await this.plugin.saveSettings();
@@ -4018,7 +4414,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         // --- Portable local folders (opt-in). Master toggle; reveals sub-options. ---
         new import_obsidian.Setting(containerEl)
             .setName("Portable local folders")
-            .setDesc("Optional. For notes inside the folders you list, pasted images stay LOCAL (never uploaded), are named after the note (MyNote-1.png), stored in a subfolder inside that folder, and linked with a relative path so the whole folder can be moved without breaking images. Great for report folders you export to PDF.")
+            .setDesc("Optional. For notes inside the folders you list, pasted files (images, PDFs, MP3s) stay LOCAL (never uploaded), are named after the note (MyNote-1.png), stored in a subfolder inside that folder, and linked with a relative path so the whole folder can be moved without breaking links. Great for report folders you export to PDF.")
             .addToggle((toggle) => toggle.setValue(!!this.plugin.settings.portableLocalEnabled).onChange(async (value) => {
                 this.plugin.settings.portableLocalEnabled = value;
                 await this.plugin.saveSettings();
@@ -4063,8 +4459,8 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
             });
 
             new import_obsidian.Setting(containerEl)
-                .setName("Images subfolder name")
-                .setDesc("Subfolder created inside each portable folder to hold its images.")
+                .setName("Attachments subfolder name")
+                .setDesc("Subfolder created inside each portable folder to hold its local files.")
                 .addText((text) => text
                     .setPlaceholder("photos")
                     .setValue(this.plugin.settings.portablePhotosSubfolder || 'photos')
@@ -4074,7 +4470,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                     }));
 
             new import_obsidian.Setting(containerEl)
-                .setName("Link format for portable images")
+                .setName("Link format for portable attachments")
                 .setDesc("'Relative markdown' works in Obsidian and standard Markdown (best for PDF export). 'Wikilink' is Obsidian-native (resolves by filename) but won't render outside Obsidian.")
                 .addDropdown(dropdown => dropdown
                     .addOption('relative', 'Relative markdown  ![](photos/img.png)')
@@ -4086,9 +4482,32 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                     }));
         }
 
+        new import_obsidian.Setting(containerEl).setName("File types to upload").setHeading();
         new import_obsidian.Setting(containerEl)
-            .setName("Pasted image upload behavior")
-            .setDesc("Choose whether to upload pasted images automatically or to be asked each time.")
+            .setName("Images")
+            .setDesc("PNG, JPG, JPEG, GIF, BMP, SVG, WebP and AVIF. Turn off to keep images local and let Obsidian handle them.")
+            .addToggle((toggle) => toggle.setValue(this.plugin.settings.uploadImages !== false).onChange(async (value) => {
+                this.plugin.settings.uploadImages = value;
+                await this.plugin.saveSettings();
+            }));
+        new import_obsidian.Setting(containerEl)
+            .setName("PDF")
+            .setDesc("Upload .pdf attachments. Turn off to keep PDFs local. Existing PDF links keep rendering either way.")
+            .addToggle((toggle) => toggle.setValue(this.plugin.settings.uploadPdf !== false).onChange(async (value) => {
+                this.plugin.settings.uploadPdf = value;
+                await this.plugin.saveSettings();
+            }));
+        new import_obsidian.Setting(containerEl)
+            .setName("MP3")
+            .setDesc("Upload .mp3 audio attachments. Turn off to keep MP3s local. Existing MP3 links keep rendering either way.")
+            .addToggle((toggle) => toggle.setValue(this.plugin.settings.uploadMp3 !== false).onChange(async (value) => {
+                this.plugin.settings.uploadMp3 = value;
+                await this.plugin.saveSettings();
+            }));
+
+        new import_obsidian.Setting(containerEl)
+            .setName("Pasted file upload behavior")
+            .setDesc("Choose whether to upload enabled file types automatically or to be asked each time.")
             .addDropdown(dropdown => dropdown
                 .addOption('always', 'Always Upload')
                 .addOption('ask', 'Ask Before Uploading')
@@ -4099,8 +4518,8 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                 }));
 
         const localPrimarySetting = new import_obsidian.Setting(containerEl)
-            .setName("Local image folder")
-            .setDesc("The primary folder where images will be saved when you choose not to upload them.")
+            .setName("Local file folder")
+            .setDesc("The primary folder where files will be saved when you choose not to upload them.")
             .addText(text => text
                 .setPlaceholder("notepix-local")
                 .setValue(this.plugin.settings.localImageFolder)
@@ -4264,8 +4683,8 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         }
 
         const uploadSetting = new import_obsidian.Setting(containerEl)
-            .setName("Upload image folder")
-            .setDesc("Default folder where NotePix saves images that will be uploaded.");
+            .setName("Upload folder")
+            .setDesc("Default folder where NotePix saves files that will be uploaded.");
         uploadSetting.addText(text => {
             text
                 .setPlaceholder("notepix-uploads")
@@ -4647,7 +5066,7 @@ var RepoMismatchModal = class extends import_obsidian.Modal {
         const { contentEl } = this;
         contentEl.createEl("h2", { text: "Repository Privacy Mismatch Detected" });
         contentEl.createEl("p", {
-            text: `Your repository "${this.repoKey}" appears to be private, but some images in this note use public raw URLs that may not load correctly.`
+            text: `Your repository "${this.repoKey}" appears to be private, but some files in this note use public raw URLs that may not load correctly.`
         });
         contentEl.createEl("p", { text: "How would you like NotePix to handle image URLs going forward?" });
 
@@ -4699,7 +5118,7 @@ var DeleteImageModal = class extends import_obsidian.Modal {
     }
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Delete image from GitHub?" });
+        contentEl.createEl("h2", { text: "Delete file from GitHub?" });
         contentEl.createEl("p", { text: `This will permanently delete the file from GitHub and remove its link from this note:` });
         const code = contentEl.createEl("p", { text: this.refLabel });
         code.style.fontFamily = 'var(--font-monospace)';
@@ -4731,12 +5150,12 @@ var MultiNoteDeleteModal = class extends import_obsidian.Modal {
     }
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Image is used in other places" });
+        contentEl.createEl("h2", { text: "File is used in other places" });
         const code = contentEl.createEl("p", { text: this.refLabel });
         code.style.fontFamily = 'var(--font-monospace)';
         code.style.wordBreak = 'break-all';
         code.style.opacity = '0.8';
-        contentEl.createEl("p", { text: `This image is also referenced in ${this.otherLocations.length} other place(s):` });
+        contentEl.createEl("p", { text: `This file is also referenced in ${this.otherLocations.length} other place(s):` });
         const list = contentEl.createEl("ul");
         list.style.maxHeight = '160px';
         list.style.overflowY = 'auto';
@@ -4783,8 +5202,8 @@ var OrphanReviewModal = class extends import_obsidian.Modal {
     }
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Orphaned images on GitHub" });
-        contentEl.createEl("p", { text: `${this.orphans.length} image(s) are not referenced by any note or canvas. Select the ones to permanently delete from GitHub.` });
+        contentEl.createEl("h2", { text: "Orphaned files on GitHub" });
+        contentEl.createEl("p", { text: `${this.orphans.length} file(s) are not referenced by any note or canvas. Select the ones to permanently delete from GitHub.` });
         if (this.truncated) {
             const t = contentEl.createEl("p", { text: "⚠️ The repository file list was very large and may be incomplete." });
             t.style.color = 'var(--text-warning)';
@@ -4837,8 +5256,8 @@ var MultiDeleteModal = class extends import_obsidian.Modal {
     }
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Delete images in this note" });
-        contentEl.createEl("p", { text: `${this.items.length} image(s) in this note. Select the ones to delete from GitHub and remove from the note.` });
+        contentEl.createEl("h2", { text: "Delete attachments in this note" });
+        contentEl.createEl("p", { text: `${this.items.length} file(s) in this note. Select the ones to delete from GitHub and remove from the note.` });
         const warn = contentEl.createEl("p", { text: "⚠️ Deletion cannot be undone." });
         warn.style.color = 'var(--text-error)';
 
@@ -4910,8 +5329,8 @@ var BulkSharedChoiceModal = class extends import_obsidian.Modal {
     }
     onOpen() {
         const { contentEl } = this;
-        contentEl.createEl("h2", { text: "Some images are used elsewhere" });
-        contentEl.createEl("p", { text: `${this.shared.length} of the selected image(s) are also referenced in other notes or canvases:` });
+        contentEl.createEl("h2", { text: "Some files are used elsewhere" });
+        contentEl.createEl("p", { text: `${this.shared.length} of the selected file(s) are also referenced in other notes or canvases:` });
         const list = contentEl.createEl("ul");
         list.style.maxHeight = '150px';
         list.style.overflowY = 'auto';
@@ -4933,7 +5352,7 @@ var BulkSharedChoiceModal = class extends import_obsidian.Modal {
             d.style.display = 'block'; d.style.opacity = '0.7'; d.style.marginLeft = '12px';
             btn.onclick = () => { this.choice = choice; this.close(); };
         };
-        makeBtn("Skip shared images", "Delete only the images used nowhere else. Keeps the shared ones (and other notes) intact.", "skipShared", false);
+        makeBtn("Skip shared files", "Delete only the files used nowhere else. Keeps the shared ones (and other notes) intact.", "skipShared", false);
         makeBtn("Delete everywhere + GitHub", "Delete the GitHub files and remove these links from ALL notes/canvases. Cannot be undone.", "deleteEverywhere", true);
         makeBtn("Cancel", "Do nothing.", "cancel", false);
     }
