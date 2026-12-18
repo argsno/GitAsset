@@ -1,7 +1,7 @@
 {
 	"id": "git-asset",
 	"name": "GitAsset",
-	"version": "1.5.1",
+	"version": "1.6.0",
 	"minAppVersion": "0.15.0",
 	"description": "Keep your vault lightweight: auto upload pasted screenshots, images, PDFs & MP3s to a public or private GitHub repo and replace them with fast hosted links. Encrypted token storage, desktop & mobile.",
 	"author": "AyushParkara",
