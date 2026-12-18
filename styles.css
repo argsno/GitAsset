@@ -1,10 +1,10 @@
-/* PDF and MP3 embeds rendered by NotePix */
-.notepix-media-embed {
+/* PDF and MP3 embeds rendered by GitAsset */
+.git-asset-media-embed {
     width: 100%;
     margin: 0.5em 0;
 }
 
-.notepix-media-status {
+.git-asset-media-status {
     padding: 10px 12px;
     border: 1px dashed var(--background-modifier-border);
     border-radius: var(--radius-s);
@@ -12,17 +12,17 @@
     font-size: var(--font-ui-small);
 }
 
-.notepix-media-embed.is-error .notepix-media-status {
+.git-asset-media-embed.is-error .git-asset-media-status {
     color: var(--text-error);
     border-color: var(--text-error);
 }
 
-.notepix-audio-player {
+.git-asset-audio-player {
     display: block;
     width: 100%;
 }
 
-.notepix-pdf-viewer {
+.git-asset-pdf-viewer {
     display: block;
     width: 100%;
     height: min(75vh, 900px);
@@ -34,11 +34,11 @@
 
 /* Live Preview wraps remote embeds in .image-embed; hide the broken image
    wrapper while keeping Obsidian's edit action available. */
-.image-embed.notepix-media-host {
+.image-embed.git-asset-media-host {
     display: block;
     width: 100%;
 }
 
-.image-embed.notepix-media-host > .image-wrapper {
+.image-embed.git-asset-media-host > .image-wrapper {
     display: none;
 }

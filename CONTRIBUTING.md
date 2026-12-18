@@ -1,13 +1,13 @@
-# Contributing to NotePix
+# Contributing to GitAsset
 
-Thanks for your interest in improving NotePix! Contributions of all kinds are
+Thanks for your interest in improving GitAsset! Contributions of all kinds are
 welcome — bug reports, feature ideas, documentation fixes, and code.
 
 ## Ways to contribute
 
-- **🐞 Report a bug** — open a [Bug report](https://github.com/AyushParkara/NotePix/issues/new?template=bug_report.yml).
-- **✨ Suggest a feature** — open a [Feature request](https://github.com/AyushParkara/NotePix/issues/new?template=feature_request.yml).
-- **💬 Ask a question / discuss ideas** — use [Discussions](https://github.com/AyushParkara/NotePix/discussions).
+- **🐞 Report a bug** — open a [Bug report](https://github.com/argsno/GitAsset/issues/new?template=bug_report.yml).
+- **✨ Suggest a feature** — open a [Feature request](https://github.com/argsno/GitAsset/issues/new?template=feature_request.yml).
+- **💬 Ask a question / discuss ideas** — use [Discussions](https://github.com/argsno/GitAsset/discussions).
 - **🔧 Submit a fix or feature** — see the development setup below.
 
 ## Before you start coding
@@ -17,7 +17,7 @@ approach before you invest time. This avoids duplicated or wasted work.
 
 ## Development setup
 
-NotePix is a single `main.js` file at the repo root — this is what Obsidian loads, and
+GitAsset is a single `main.js` file at the repo root — this is what Obsidian loads, and
 it's edited directly (there is no separate build step). `manifest.json` and `styles.css`
 sit alongside it.
 
@@ -25,9 +25,9 @@ To test a change locally in a real vault:
 
 1. Create a test vault (never test against your real notes).
 2. Copy `main.js`, `manifest.json`, and `styles.css` into
-   `<vault>/.obsidian/plugins/notepix/`.
+   `<vault>/.obsidian/plugins/git-asset/`.
 3. In Obsidian: **Settings → Community plugins → Reload** (or toggle the plugin off/on).
-4. Use **Ctrl/Cmd+Shift+I** to open the developer console and watch for `NotePix:` logs.
+4. Use **Ctrl/Cmd+Shift+I** to open the developer console and watch for `GitAsset:` logs.
 
 ## Coding guidelines
 
@@ -59,4 +59,4 @@ Do **not** open a public issue for security vulnerabilities. See
 
 By participating, you agree to uphold our [Code of Conduct](CODE_OF_CONDUCT.md).
 
-Thank you for helping make NotePix better! 🙏
+Thank you for helping make GitAsset better! 🙏

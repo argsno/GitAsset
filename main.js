@@ -30,16 +30,16 @@ function escapeRegex(value) {
 // Platform detection
 const isMobile = !!(import_obsidian.Platform && import_obsidian.Platform.isMobile);
 
-// Attachment types NotePix can upload. Images keep their existing native path;
+// Attachment types GitAsset can upload. Images keep their existing native path;
 // PDFs and MP3s share the upload pipeline and get media-specific rendering.
-const NOTEPIX_IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
-const NOTEPIX_MEDIA_EXTENSIONS = ["pdf", "mp3"];
-const NOTEPIX_UPLOAD_EXTENSIONS = [...NOTEPIX_IMAGE_EXTENSIONS, ...NOTEPIX_MEDIA_EXTENSIONS];
-const NOTEPIX_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // GitHub Contents API limit
+const GITASSET_IMAGE_EXTENSIONS = ["png", "jpg", "jpeg", "gif", "bmp", "svg", "webp", "avif"];
+const GITASSET_MEDIA_EXTENSIONS = ["pdf", "mp3"];
+const GITASSET_UPLOAD_EXTENSIONS = [...GITASSET_IMAGE_EXTENSIONS, ...GITASSET_MEDIA_EXTENSIONS];
+const GITASSET_MAX_UPLOAD_BYTES = 100 * 1024 * 1024; // GitHub Contents API limit
 
 function getAttachmentKind(extension) {
     const ext = String(extension || "").toLowerCase();
-    if (NOTEPIX_IMAGE_EXTENSIONS.includes(ext)) return "image";
+    if (GITASSET_IMAGE_EXTENSIONS.includes(ext)) return "image";
     if (ext === "pdf") return "pdf";
     if (ext === "mp3") return "audio";
     return null;
@@ -56,10 +56,30 @@ function getAttachmentFileExtension(file) {
         const sub = type.slice("image/".length).split(";")[0].trim();
         if (sub === "jpeg" || sub === "pjpeg") return "jpg";
         if (sub === "svg+xml") return "svg";
-        if (NOTEPIX_IMAGE_EXTENSIONS.includes(sub)) return sub;
+        if (GITASSET_IMAGE_EXTENSIONS.includes(sub)) return sub;
         return "png";
     }
     return "";
+}
+
+// Private-repo links embed the GitHub location in an obsidian:// URL. New links
+// use the GitAsset prefix; old NotePix-prefixed links remain supported so
+// existing notes keep rendering without migration.
+const GITASSET_LINK_PREFIX = "obsidian://git-asset/";
+const LEGACY_NOTEPIX_LINK_PREFIX = "obsidian://notepix/";
+const OBSIDIAN_ASSET_LINK_PREFIXES = [GITASSET_LINK_PREFIX, LEGACY_NOTEPIX_LINK_PREFIX];
+
+function getObsidianAssetLinkRest(url) {
+    if (typeof url !== "string") return null;
+    for (const prefix of OBSIDIAN_ASSET_LINK_PREFIXES) {
+        if (url.startsWith(prefix)) return url.slice(prefix.length);
+    }
+    return null;
+}
+
+function getPrivateV2LinkRest(url) {
+    const rest = getObsidianAssetLinkRest(url);
+    return rest && rest.startsWith("v2/") ? rest.substring(3) : null;
 }
 
 // CodeMirror 6 view classes for Live Preview rendering (issue #6). Obsidian
@@ -139,13 +159,13 @@ var DEFAULT_SETTINGS = {
     repoVisibility: 'auto',
     repoHistory: [],
     uploadOnPaste: 'always',
-    // File types NotePix may upload. Turn a type off to keep those files local;
+    // File types GitAsset may upload. Turn a type off to keep those files local;
     // already-hosted links still render normally.
     uploadImages: true,
     uploadPdf: true,
     uploadMp3: true,
-    localImageFolder: 'notepix-local',
-    uploadImageFolder: 'notepix-uploads',
+    localImageFolder: 'git-asset-local',
+    uploadImageFolder: 'git-asset-uploads',
     autoUpload: true,
     extraWatchedFolders: '',
     extraWatchedList: [],
@@ -218,7 +238,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return this.isUploadTypeEnabled(getAttachmentKind(extension));
     }
     getEnabledUploadExtensions() {
-        return NOTEPIX_UPLOAD_EXTENSIONS.filter(ext => this.isUploadExtensionEnabled(ext));
+        return GITASSET_UPLOAD_EXTENSIONS.filter(ext => this.isUploadExtensionEnabled(ext));
     }
     isPastedFileSupported(file) {
         const kind = getAttachmentKind(getAttachmentFileExtension(file));
@@ -366,7 +386,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             };
             return unique;
         } catch (e) {
-            console.error('NotePix: Failed to fetch repo list for configured user', e);
+            console.error('GitAsset: Failed to fetch repo list for configured user', e);
             return [];
         }
     }
@@ -443,10 +463,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     return;
                 }
                 await this.app.vault.modify(abs, updated);
-                new import_obsidian.Notice(`NotePix: Migrated ${replacedCount} legacy image link(s) to v2 format.`, 3500);
+                new import_obsidian.Notice(`GitAsset: Migrated ${replacedCount} legacy image link(s) to v2 format.`, 3500);
             }
         } catch (e) {
-            console.error('NotePix: Failed to migrate legacy links', e);
+            console.error('GitAsset: Failed to migrate legacy links', e);
         }
     }
     markFileAsUserApproved(path) {
@@ -474,9 +494,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
     getPrimaryLocalFolderPath() {
         const fromList = (Array.isArray(this.settings.localOnlyList) && this.settings.localOnlyList.length > 0)
             ? (this.settings.localOnlyList[0]?.path || this.settings.localOnlyList[0] || '')
-            : (this.settings.localImageFolder || 'notepix-local');
-        const cleaned = this.normalizeVaultPath(fromList || 'notepix-local');
-        return cleaned || 'notepix-local';
+            : (this.settings.localImageFolder || 'git-asset-local');
+        const cleaned = this.normalizeVaultPath(fromList || 'git-asset-local');
+        return cleaned || 'git-asset-local';
     }
     async ensureFolderExists(folderPath) {
         if (!folderPath) return;
@@ -553,7 +573,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                         }
                     }
                 } catch (e) {
-                    console.error('NotePix: error tracking mobile placeholders', e);
+                    console.error('GitAsset: error tracking mobile placeholders', e);
                 }
             };
             cm.on('change', handler);
@@ -623,7 +643,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         // Mobile-only: track recently inserted image placeholders in the editor
         this.registerMobileEditorPlaceholderTracking();
 
-        // MOBILE-ONLY: Integrate Obsidian attachments with NotePix (baseline behavior)
+        // MOBILE-ONLY: Integrate Obsidian attachments with GitAsset (baseline behavior)
         if (isMobile && (this.settings.integrateAttachmentsOnMobile !== false)) {
             try {
                 const attachFolder = (this.settings.attachmentsFolderName || 'attachment')
@@ -648,7 +668,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const lpExtension = this.buildLivePreviewExtension();
             if (lpExtension) this.registerEditorExtension(lpExtension);
         } catch (e) {
-            console.error("NotePix: failed to register Live Preview extension", e);
+            console.error("GitAsset: failed to register Live Preview extension", e);
         }
 
         // Command: upload attachments that are ALREADY embedded in the current note.
@@ -666,7 +686,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             }
         });
 
-        // Issue #7: editor right-click → delete the NotePix image under the cursor
+        // Issue #7: editor right-click → delete the GitAsset image under the cursor
         // (GitHub + note), with multi-note guard. Editor-only by design (BP-2).
         this.registerEvent(
             this.app.workspace.on("editor-menu", (menu, editor, view) => {
@@ -674,15 +694,15 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     const cursor = editor.getCursor();
                     const lineText = editor.getLine(cursor.line);
                     const found = this.findManagedEmbedOnLine(lineText, cursor.ch);
-                    if (!found) return; // no NotePix image here → no menu item
+                    if (!found) return; // no GitAsset image here → no menu item
                     const label = this.getMediaKind(found.urlRaw) ? "attachment" : "image";
                     menu.addItem((item) => {
-                        item.setTitle(`NotePix: Delete ${label} (GitHub + note)`)
+                        item.setTitle(`GitAsset: Delete ${label} (GitHub + note)`)
                             .setIcon("trash")
                             .onClick(() => this.handleDeleteImageAtCursor(editor, view));
                     });
                 } catch (e) {
-                    console.error("NotePix: editor-menu handler error", e);
+                    console.error("GitAsset: editor-menu handler error", e);
                 }
             })
         );
@@ -750,7 +770,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 }
                 const localOnly = (Array.isArray(this.settings.localOnlyList) && this.settings.localOnlyList.length > 0
                     ? this.settings.localOnlyList
-                    : (this.settings.localOnlyFolders || this.settings.localImageFolder || 'notepix-local').split(','))
+                    : (this.settings.localOnlyFolders || this.settings.localImageFolder || 'git-asset-local').split(','))
                     .map(s => (typeof s === 'string' ? s : s.path || ''))
                     .map(s => (s || '').trim())
                     .filter(Boolean)
@@ -761,7 +781,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 // Only auto-upload if enabled and inside a watched folder
                 if (!this.settings.autoUpload) return;
 
-                const uploadNorm = (this.settings.uploadImageFolder || 'notepix-uploads')
+                const uploadNorm = (this.settings.uploadImageFolder || 'git-asset-uploads')
                     .replace(/\\\\/g, "/")
                     .replace(/^\/+|\/+$/g, "");
                 const extra = (Array.isArray(this.settings.extraWatchedList) && this.settings.extraWatchedList.length > 0
@@ -906,7 +926,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
     }
 
     async uploadPastedImage(imageFile) {
-        if (Number(imageFile?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+        if (Number(imageFile?.size || 0) > GITASSET_MAX_UPLOAD_BYTES) {
             new import_obsidian.Notice(`${imageFile.name || 'File'} is too large: GitHub's Contents API supports files up to 100 MB.`, 8000);
             return;
         }
@@ -918,7 +938,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             return;
         }
 
-        const uploadFolder = (this.settings.uploadImageFolder || 'notepix-uploads')
+        const uploadFolder = (this.settings.uploadImageFolder || 'git-asset-uploads')
             .replace(/\\\\/g, "/")
             .replace(/^\/+|\/+$/g, "");
         try {
@@ -982,9 +1002,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
         // Determine destination local-only folder (first of list or legacy field)
         const localOnlyFirst = (Array.isArray(this.settings.localOnlyList) && this.settings.localOnlyList.length > 0)
             ? (this.settings.localOnlyList[0]?.path || this.settings.localOnlyList[0] || '')
-            : (this.settings.localImageFolder || 'notepix-local');
+            : (this.settings.localImageFolder || 'git-asset-local');
         // Normalize to a clean, vault-relative POSIX path
-        const folderPath = (localOnlyFirst || 'notepix-local')
+        const folderPath = (localOnlyFirst || 'git-asset-local')
             .replace(/\\\\/g, "/")
             .replace(/^\/+|\/+$/g, "");
         // Ensure the folder exists
@@ -1096,7 +1116,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         // Encrypted mode
         if (this.settings.useEncryption) {
             if (!this.settings.encryptedToken) {
-                new import_obsidian.Notice("No encrypted token found. Please save an encrypted token in NotePix settings.");
+                new import_obsidian.Notice("No encrypted token found. Please save an encrypted token in GitAsset settings.");
                 return null;
             }
             const token = await this.getDecryptedToken();
@@ -1107,7 +1127,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (this.settings.plainToken && this.settings.plainToken.trim().length > 0) {
             return this.settings.plainToken.trim();
         }
-        new import_obsidian.Notice("No token found. Please provide a GitHub token in NotePix settings.");
+        new import_obsidian.Notice("No token found. Please provide a GitHub token in GitAsset settings.");
         return null;
     }
 
@@ -1145,7 +1165,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             this.repoPrivacyCache = { value, timestamp: Date.now(), user, repo };
             return value;
         } catch (e) {
-            console.error("NotePix: Failed to detect repo privacy:", e);
+            console.error("GitAsset: Failed to detect repo privacy:", e);
             return "unknown";
         }
     }
@@ -1209,13 +1229,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return rawConfiguredUserRegex.test(content);
     }
 
-    // Repair malformed nested NotePix markdown URLs that can appear after partial replacements.
+    // Repair malformed nested GitAsset markdown URLs that can appear after partial replacements.
     // Example:
-    // ![198]([obsidian://notepix/assets](obsidian://notepix/v2/<owner>/<repo>/<branch>/assets)/file.png)
-    // -> ![198](obsidian://notepix/v2/<owner>/<repo>/<branch>/assets/file.png)
-    sanitizeMalformedNotepixLinks(content) {
+    // ![198]([obsidian://git-asset/assets](obsidian://git-asset/v2/<owner>/<repo>/<branch>/assets)/file.png)
+    // -> ![198](obsidian://git-asset/v2/<owner>/<repo>/<branch>/assets/file.png)
+    sanitizeMalformedGitAssetLinks(content) {
         if (!content || typeof content !== 'string') return content;
-        const malformedNestedLink = /!\[([^\]]*)\]\(\[obsidian:\/\/notepix\/[^\]]*\]\((obsidian:\/\/notepix\/v2\/[^)]+)\)\/([^)]+)\)/g;
+        const malformedNestedLink = /!\[([^\]]*)\]\(\[obsidian:\/\/(?:git-asset|notepix)\/[^\]]*\]\((obsidian:\/\/(?:git-asset|notepix)\/v2\/[^)]+)\)\/([^)]+)\)/g;
         return content.replace(malformedNestedLink, (_m, alt, base, tail) => {
             const safeAlt = String(alt || '');
             const cleanedBase = String(base || '').replace(/\/+$/, '');
@@ -1228,13 +1248,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
         try {
             if (!file || !file.path || !file.path.endsWith('.md')) return;
             const content = await this.app.vault.read(file);
-            const normalized = this.sanitizeMalformedNotepixLinks(content);
+            const normalized = this.sanitizeMalformedGitAssetLinks(content);
             if (normalized !== content) {
                 await this.app.vault.modify(file, normalized);
-                new import_obsidian.Notice("NotePix: Repaired malformed image link format in this note.", 4000);
+                new import_obsidian.Notice("GitAsset: Repaired malformed image link format in this note.", 4000);
             }
         } catch (e) {
-            console.error("NotePix: sanitizeFileOnOpen error:", e);
+            console.error("GitAsset: sanitizeFileOnOpen error:", e);
         }
     }
 
@@ -1275,18 +1295,18 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
                 if (choice === 'auto') {
                     this.settings.repoVisibility = 'auto';
-                    new import_obsidian.Notice("NotePix: Auto mode enabled. Images will load via API for private repos.");
+                    new import_obsidian.Notice("GitAsset: Auto mode enabled. Images will load via API for private repos.");
                 } else if (choice === 'private') {
                     this.settings.repoVisibility = 'private';
-                    new import_obsidian.Notice("NotePix: Switched to Private mode. Future uploads use private format.");
+                    new import_obsidian.Notice("GitAsset: Switched to Private mode. Future uploads use private format.");
                 } else if (choice === 'public') {
                     this.settings.repoVisibility = 'public';
-                    new import_obsidian.Notice("NotePix: Keeping Public mode. Raw URLs may not load for private repos.");
+                    new import_obsidian.Notice("GitAsset: Keeping Public mode. Raw URLs may not load for private repos.");
                 }
                 // If choice is null (modal closed without picking), suppress for 24h anyway
                 await this.saveSettings();
             } catch (e) {
-                console.error("NotePix: Mismatch check error:", e);
+                console.error("GitAsset: Mismatch check error:", e);
             }
         }, 500);
     }
@@ -1307,13 +1327,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
         if (choice === 'auto') {
             this.settings.repoVisibility = 'auto';
-            new import_obsidian.Notice("NotePix: Auto mode enabled. Images will load via API for private repos.");
+            new import_obsidian.Notice("GitAsset: Auto mode enabled. Images will load via API for private repos.");
         } else if (choice === 'private') {
             this.settings.repoVisibility = 'private';
-            new import_obsidian.Notice("NotePix: Switched to Private mode. Future uploads use private format.");
+            new import_obsidian.Notice("GitAsset: Switched to Private mode. Future uploads use private format.");
         } else if (choice === 'public') {
             this.settings.repoVisibility = 'public';
-            new import_obsidian.Notice("NotePix: Keeping Public mode. Raw URLs may not load for private repos.");
+            new import_obsidian.Notice("GitAsset: Keeping Public mode. Raw URLs may not load for private repos.");
         }
         await this.saveSettings();
         return choice;
@@ -1451,7 +1471,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             new import_obsidian.Notice("GitHub User and Repo Name must be configured.");
             return;
         }
-        if (Number(file?.stat?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+        if (Number(file?.stat?.size || 0) > GITASSET_MAX_UPLOAD_BYTES) {
             new import_obsidian.Notice(`${file.name} is too large: GitHub's Contents API supports files up to 100 MB.`, 8000);
             return;
         }
@@ -1498,7 +1518,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 const encRepo = encodeURIComponent(this.settings.repoName);
                 const encBranch = encodeURIComponent(this.settings.branchName);
                 const encPath = filePath.split('/').map(encodeURIComponent).join('/');
-                finalUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+                finalUrl = `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
                 new import_obsidian.Notice("Private file link created.");
             } else if (this.settings.repoVisibility === 'auto') {
                 // Auto mode: detect repo privacy and decide
@@ -1508,7 +1528,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     const encRepo = encodeURIComponent(this.settings.repoName);
                     const encBranch = encodeURIComponent(this.settings.branchName);
                     const encPath = filePath.split('/').map(encodeURIComponent).join('/');
-                    finalUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+                    finalUrl = `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
                     new import_obsidian.Notice("Private repo detected. Private file link created.");
                 } else {
                     // Public or unknown — use raw (or CDN if enabled & known-public).
@@ -1531,7 +1551,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     const encRepo = encodeURIComponent(this.settings.repoName);
                     const encBranch = encodeURIComponent(this.settings.branchName);
                     const encPath = filePath.split('/').map(encodeURIComponent).join('/');
-                    finalUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+                    finalUrl = `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
                 } else {
                     // Public (forced, and not detected private here) — raw or CDN.
                     finalUrl = this.buildPublicImageUrl(filePath, detectedPrivacy);
@@ -1577,7 +1597,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // linkMode is resolved once per batch so we never re-prompt mid-loop.
     // index keeps filenames unique within a single batch (timestamps alone can collide).
     async uploadSingleImageReturningUrl(file, token, linkMode, index = 0, notePath = "") {
-        if (Number(file?.stat?.size || 0) > NOTEPIX_MAX_UPLOAD_BYTES) {
+        if (Number(file?.stat?.size || 0) > GITASSET_MAX_UPLOAD_BYTES) {
             throw new Error("file is larger than GitHub's 100 MB Contents API limit");
         }
         const timestamp = new Date().toISOString().replace(/[-:.]/g, "");
@@ -1611,7 +1631,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const encRepo = encodeURIComponent(this.settings.repoName);
             const encBranch = encodeURIComponent(this.settings.branchName);
             const encPath = filePath.split('/').map(encodeURIComponent).join('/');
-            return `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+            return `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
         }
         // linkMode 'raw' is only chosen for public/unknown repos by
         // resolveBatchLinkMode, so the repo is known-not-private here.
@@ -1798,7 +1818,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             snapshot = startFromEditor ? startView.editor.getValue() : await this.app.vault.read(activeFile);
         } catch (e) {
             new import_obsidian.Notice("Could not read the note to scan for attachments.");
-            console.error("NotePix: uploadAll read error:", e);
+            console.error("GitAsset: uploadAll read error:", e);
             return;
         }
 
@@ -1826,7 +1846,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 done++;
             } catch (e) {
                 failed++;
-                console.error(`NotePix: failed to upload ${file.name}`, e);
+                console.error(`GitAsset: failed to upload ${file.name}`, e);
                 new import_obsidian.Notice(`Failed to upload ${file.name}: ${e.message}`, 6000);
             }
             progress.setMessage(`Uploading ${done + failed}/${uniqueFiles.size} file(s)...`);
@@ -1902,7 +1922,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 }
             }
         } catch (e) {
-            console.error("NotePix: uploadAll write error:", e);
+            console.error("GitAsset: uploadAll write error:", e);
             new import_obsidian.Notice("Files uploaded, but updating the note failed. Links left unchanged.", 8000);
             return;
         }
@@ -1919,7 +1939,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 try {
                     await this.app.vault.delete(file);
                 } catch (e) {
-                    console.error(`NotePix: failed to delete local file ${path}`, e);
+                    console.error(`GitAsset: failed to delete local file ${path}`, e);
                 }
             }
         }
@@ -1928,7 +1948,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // --- Issue #6: render private (v2) images in Live Preview (edit mode) ---
     // Reading View already renders them via postProcessImages. Live Preview never
     // runs markdown post-processors, so we add a CodeMirror editor extension that
-    // detects obsidian://notepix/v2/... image embeds and renders each as an <img>
+    // detects obsidian://git-asset/v2/... image embeds and renders each as an <img>
     // backed by the SAME in-memory blob cache used by Reading View. No temp files,
     // no disk writes; cache + revocation are already handled in onunload.
 
@@ -1946,7 +1966,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // Resolve a v2 image (owner/repo/branch/path) to an in-memory blob URL,
     // reusing this.imageCache and this.failedImageFetches exactly like tryRepo()
     // in postProcessImages. Returns a blob URL string, or null on miss/failure.
-    async resolveNotepixBlobUrl(owner, repo, branch, path, token) {
+    async resolveGitAssetBlobUrl(owner, repo, branch, path, token) {
         if (!owner || !repo || !branch || !path || !token) return null;
         const cacheKey = `${owner}/${repo}/${branch}/${path}`.replace(/\\\\/g, "/");
 
@@ -1999,13 +2019,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
     // Accepts the raw URL/inner text from an embed and returns
     // { owner, repo, branch, path, alt } for v2 links, else null.
     // alt carries caption/size so the rendered <img> can be sized later if needed.
-    parseNotepixV2Target(urlRaw, altRaw) {
+    parseGitAssetV2Target(urlRaw, altRaw) {
         let url = (urlRaw || '').trim();
         if (url.startsWith('<') && url.endsWith('>')) url = url.slice(1, -1).trim();
         const titleMatch = url.match(/^(.*\S)\s+"[^"]*"$/);
         if (titleMatch) url = titleMatch[1].trim();
-        if (!url.startsWith('obsidian://notepix/v2/')) return null;
-        const after = url.substring('obsidian://notepix/v2/'.length);
+        const after = getPrivateV2LinkRest(url);
+        if (after === null) return null;
         const parts = after.split('/');
         if (parts.length < 4) return null;
         const dec = (v) => { try { return decodeURIComponent(v); } catch (_) { return v; } };
@@ -2018,13 +2038,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
         };
     }
 
-    // --- Issue #7 foundation: canonicalize ANY NotePix image link/URL ---
+    // --- Issue #7 foundation: canonicalize ANY GitAsset image link/URL ---
     // Normalizes a link to { owner, repo, branch, path, kind } so that the same
     // image expressed as v2 / raw / jsDelivr-CDN / legacy compares equal (BP-7),
     // and so delete uses the repo+branch embedded in the LINK, never the
     // configured repo (BP-1, BP-18). Path is normalized (BP-15): decoded once,
     // leading/trailing slashes stripped, collapsed slashes. Returns null when the
-    // link is not a NotePix-managed image, or { ambiguous:true } for legacy links
+    // link is not a GitAsset-managed image, or { ambiguous:true } for legacy links
     // whose repo cannot be determined safely (BP-9).
     //
     // `legacyRepo` (optional) lets callers supply a resolved repo for legacy links
@@ -2042,9 +2062,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
             .replace(/^\/+|\/+$/g, '')
             .replace(/\/{2,}/g, '/');
 
-        // 1. v2 self-describing private link.
-        if (url.startsWith('obsidian://notepix/v2/')) {
-            const parts = url.substring('obsidian://notepix/v2/'.length).split('/');
+        // 1. v2 self-describing private link (GitAsset or legacy NotePix prefix).
+        const linkRest = getObsidianAssetLinkRest(url);
+        if (linkRest !== null && linkRest.startsWith('v2/')) {
+            const parts = linkRest.substring(3).split('/');
             if (parts.length < 4) return null;
             const path = normPath(parts.slice(3).map(dec).join('/'));
             if (!path) return null;
@@ -2085,9 +2106,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
             return { owner, repo, branch, path, kind: 'cdn' };
         }
 
-        // 4. Legacy private link: obsidian://notepix/<path> (no embedded repo).
-        if (url.startsWith('obsidian://notepix/')) {
-            const path = normPath(dec(url.substring('obsidian://notepix/'.length)));
+        // 4. Legacy private link: obsidian://git-asset/<path> (no embedded repo).
+        if (linkRest !== null) {
+            const path = normPath(dec(linkRest));
             if (!path) return null;
             const owner = (this.settings.githubUser || '').trim();
             const branch = (this.settings.branchName || 'main').trim();
@@ -2099,7 +2120,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             return { owner, repo, branch, path, kind: 'legacy' };
         }
 
-        return null; // not a NotePix-managed image
+        return null; // not a GitAsset-managed image
     }
 
     // Stable comparison key for two canonical refs (BP-7). Path comparison is
@@ -2109,7 +2130,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return `${ref.owner}/${ref.repo}/${ref.branch}/${ref.path}`;
     }
 
-    // Extract every NotePix-managed image URL string found in a markdown text.
+    // Extract every GitAsset-managed image URL string found in a markdown text.
     // Scans markdown image embeds AND bare obsidian://notepix / raw / cdn URLs so
     // links inside code spans or comments still count as references (BP-20).
     // Returns the raw URL strings (canonicalize separately).
@@ -2118,8 +2139,8 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (!text) return urls;
         // Bare URL patterns (also catches links inside `code`, %%comments%%, plain text).
         const patterns = [
-            /obsidian:\/\/notepix\/v2\/[^\s)\]<>"']+/g,
-            /obsidian:\/\/notepix\/(?!v2\/)[^\s)\]<>"']+/g,
+            /obsidian:\/\/(?:git-asset|notepix)\/v2\/[^\s)\]<>"']+/g,
+            /obsidian:\/\/(?:git-asset|notepix)\/(?!v2\/)[^\s)\]<>"']+/g,
             /https?:\/\/raw\.githubusercontent\.com\/[^\s)\]<>"']+/g,
             /https?:\/\/cdn\.jsdelivr\.net\/gh\/[^\s)\]<>"']+/g,
         ];
@@ -2133,7 +2154,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return urls;
     }
 
-    // Extract NotePix-managed image URL strings referenced by a .canvas file (BP-16).
+    // Extract GitAsset-managed image URL strings referenced by a .canvas file (BP-16).
     // Canvas stores file nodes as { "type":"file", "file":"vault/path" } and text
     // nodes whose "text" may contain markdown image embeds. We scan both.
     extractManagedUrlsFromCanvas(jsonText) {
@@ -2290,7 +2311,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 const sha = await this.computeGitBlobSha(bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength));
                 if (sha) return { status: 'ok', sha };
             } catch (e) {
-                console.error('NotePix: git blob sha computation failed', e);
+                console.error('GitAsset: git blob sha computation failed', e);
             }
         }
 
@@ -2345,7 +2366,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     "Accept": "application/vnd.github.v3+json"
                 },
                 body: JSON.stringify({
-                    message: `chore: Delete file '${path}' via NotePix`,
+                    message: `chore: Delete file '${path}' via GitAsset`,
                     sha: shaResult.sha,
                     branch
                 }),
@@ -2433,7 +2454,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             await this.app.vault.modify(file, r.text);
             return { ok: true, removed: r.removed };
         } catch (e) {
-            console.error('NotePix: removeLinkOccurrencesFromFile failed', e);
+            console.error('GitAsset: removeLinkOccurrencesFromFile failed', e);
             return { ok: false, removed: 0, reason: 'error' };
         }
     }
@@ -2527,7 +2548,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const cursor = editor.getCursor();
         const lineText = editor.getLine(cursor.line);
         const found = this.findManagedEmbedOnLine(lineText, cursor.ch);
-        if (!found) { new import_obsidian.Notice("No NotePix attachment found at the cursor."); return; }
+        if (!found) { new import_obsidian.Notice("No GitAsset attachment found at the cursor."); return; }
 
         // Resolve repo for legacy links if possible (BP-9).
         let ref = this.canonicalizeImageRef(found.urlRaw);
@@ -2549,7 +2570,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (!ref) { new import_obsidian.Notice("Could not understand this link."); return; }
         if (ref.ambiguous) {
             await new ConfirmationModal(this.app, "Can't determine the GitHub file",
-                "This is a legacy link without repository info, so NotePix can't safely tell which GitHub file to delete. Open the file once so it resolves, then try again.").open();
+                "This is a legacy link without repository info, so GitAsset can't safely tell which GitHub file to delete. Open the file once so it resolves, then try again.").open();
             return;
         }
         if (!file) {
@@ -2667,7 +2688,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (skipped) summary += ` Skipped ${skipped} still used elsewhere.`;
         if (failed) summary += ` ${failed} failed.`;
         new import_obsidian.Notice(summary, failed ? 8000 : 4000);
-        if (failMessages.length) console.error('NotePix: bulk delete failures:', failMessages);
+        if (failMessages.length) console.error('GitAsset: bulk delete failures:', failMessages);
     }
 
     // Command entry: present a checklist of this note's images, then bulk-delete.
@@ -2682,12 +2703,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
         } catch (_) { new import_obsidian.Notice("Could not read the note."); return; }
 
         const items = this.collectManagedImagesInNote(content);
-        if (items.length === 0) { new import_obsidian.Notice("No NotePix attachments found in this note."); return; }
+        if (items.length === 0) { new import_obsidian.Notice("No GitAsset attachments found in this note."); return; }
         new MultiDeleteModal(this.app, this, file, items).open();
     }
 
     // --- Issue #7: find-orphans (report-only) ---
-    // Folders NotePix is configured to manage in the repo. Returns normalized,
+    // Folders GitAsset is configured to manage in the repo. Returns normalized,
     // slash-free folder prefixes. Reads imageStorageStrategy so it stays correct
     // when the byNotePath extra is added later (BP-26); today only folderPath.
     getManagedRepoFolders() {
@@ -2794,7 +2815,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const notice = new import_obsidian.Notice("Scanning repository and vault for orphaned files...", 0);
         let result;
         try { result = await this.computeOrphanImages(token); }
-        catch (e) { notice.hide(); console.error('NotePix: orphan scan failed', e); new import_obsidian.Notice("Orphan scan failed."); return; }
+        catch (e) { notice.hide(); console.error('GitAsset: orphan scan failed', e); new import_obsidian.Notice("Orphan scan failed."); return; }
         notice.hide();
         if (!result.ok) {
             const why = result.reason === 'rateLimited' ? "GitHub rate limit reached — try again later."
@@ -2871,7 +2892,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 const encOwner = encodeURIComponent(ref.owner);
                 const encRepo = encodeURIComponent(ref.repo);
                 const encBranch = encodeURIComponent(ref.branch);
-                newUrl = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+                newUrl = `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
             } else {
                 continue;
             }
@@ -2913,7 +2934,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 if (count > 0) await this.app.vault.modify(file, r.text);
             }
         } catch (e) {
-            console.error("NotePix: convert link format failed", e);
+            console.error("GitAsset: convert link format failed", e);
             new import_obsidian.Notice("Could not convert links."); return;
         }
         new import_obsidian.Notice(count > 0
@@ -2934,7 +2955,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         }
         const privacy = await this.getRepoPrivacy();
         if (privacy !== 'private' && privacy !== 'public') {
-            new import_obsidian.Notice("NotePix: Couldn't detect repo mode — unlock your token and try again. No changes made.", 7000);
+            new import_obsidian.Notice("GitAsset: Couldn't detect repo mode — unlock your token and try again. No changes made.", 7000);
             return;
         }
         const targetFormat = (privacy === 'private')
@@ -2956,7 +2977,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 if (count > 0) await this.app.vault.modify(file, r.text);
             }
         } catch (e) {
-            console.error("NotePix: fix links failed", e);
+            console.error("GitAsset: fix links failed", e);
             new import_obsidian.Notice("Could not fix file links."); return;
         }
         const label = targetFormat === 'v2' ? 'private (v2)'
@@ -2992,18 +3013,18 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return ranges;
     }
 
-    // Find every notepix-v2 image embed in a document string. Returns occurrences
+    // Find every git-asset-v2 image embed in a document string. Returns occurrences
     // with absolute char offsets (from parseImageEmbeds) so the editor extension
     // can place widgets at the EXACT span — never via indexOf, which would
     // collapse duplicate identical links onto one range and overlap-crash CM6.
-    //   { source, from, to, target }   where target is parseNotepixV2Target output.
-    findNotepixV2Embeds(docText) {
+    //   { source, from, to, target }   where target is parseGitAssetV2Target output.
+    findGitAssetV2Embeds(docText) {
         const out = [];
         const codeRanges = this.getCodeBlockRanges(docText);
         const inCode = (from, to) => codeRanges.some(r => from < r.to && to > r.from);
         for (const embed of this.parseImageEmbeds(docText)) {
             if (embed.isWiki) continue; // wikilinks can't carry an obsidian:// URL
-            const target = this.parseNotepixV2Target(embed.urlRaw, embed.altRaw);
+            const target = this.parseGitAssetV2Target(embed.urlRaw, embed.altRaw);
             if (!target) continue;
             if (inCode(embed.from, embed.to)) continue; // skip code-block examples
             out.push({ source: embed.source, from: embed.from, to: embed.to, target });
@@ -3012,12 +3033,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
     }
 
     // Patch any notepix <img> elements inside a container by swapping their
-    // obsidian://notepix/... src for a fetched blob URL. Reuses the SAME engine
-    // as Reading View (resolveNotepixBlobUrl + imageCache). This is the approach
+    // obsidian://git-asset/... src for a fetched blob URL. Reuses the SAME engine
+    // as Reading View (resolveGitAssetBlobUrl + imageCache). This is the approach
     // that works: instead of fighting Obsidian's native Live Preview embed
     // rendering with a replace-widget, we let Obsidian create the <img> and just
     // fix its src — exactly like postProcessImages does for Reading View.
-    patchNotepixImagesIn(containerEl) {
+    patchGitAssetImagesIn(containerEl) {
         if (!containerEl || typeof containerEl.querySelectorAll !== 'function') return;
         const imgs = Array.from(containerEl.querySelectorAll('img'));
         const token = this.getRenderTokenNoPrompt();
@@ -3030,11 +3051,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 continue;
             }
 
-            // Case 1: private notepix link → fetch bytes + swap src (needs token).
-            if (src.startsWith('obsidian://notepix/')) {
-                if (img.dataset && img.dataset.notepixPatched === '1') continue;
+            // Case 1: private GitAsset link → fetch bytes + swap src (needs token).
+            const linkRest = getObsidianAssetLinkRest(src);
+            if (linkRest !== null) {
+                if (img.dataset && img.dataset.gitAssetPatched === '1') continue;
                 if (!token) continue; // encrypted+locked → skip silently (no prompt)
-                const after = src.substring('obsidian://notepix/'.length);
+                const after = linkRest;
                 let owner, repo, branch, path;
                 if (after.startsWith('v2/')) {
                     const parts = after.substring(3).split('/');
@@ -3048,10 +3070,10 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     branch = (this.settings.branchName || 'main').trim();
                     try { path = decodeURIComponent(after); } catch (_) { path = after; }
                 }
-                if (img.dataset) img.dataset.notepixPatched = '1';
+                if (img.dataset) img.dataset.gitAssetPatched = '1';
                 // Keep the original link so right-click can delete it after src swap.
                 this.attachImageContextMenu(img, src);
-                this.resolveNotepixBlobUrl(owner, repo, branch, path, token)
+                this.resolveGitAssetBlobUrl(owner, repo, branch, path, token)
                     .then((url) => { if (url) img.src = url; })
                     .catch(() => { /* leave broken img on failure */ });
                 continue;
@@ -3060,9 +3082,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
             // Case 2: public raw/CDN image owned by us → don't touch src (it renders
             // natively), but attach our menu so Copy image / Copy URL / Delete work.
             if (src.startsWith('https://raw.githubusercontent.com/') || src.startsWith('https://cdn.jsdelivr.net/gh/')) {
-                if (img.dataset && img.dataset.notepixMenu === '1') continue;
+                if (img.dataset && img.dataset.gitAssetMenu === '1') continue;
                 const ref = this.canonicalizeImageRef(src);
-                if (!ref || ref.ambiguous) continue; // not a NotePix-managed image
+                if (!ref || ref.ambiguous) continue; // not a GitAsset-managed image
                 this.attachImageContextMenu(img, src);
             }
         }
@@ -3097,14 +3119,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
         return `https://raw.githubusercontent.com/${ref.owner}/${ref.repo}/${ref.branch}/${encPath}`;
     }
 
-    // Attach a right-click menu to a rendered NotePix <img>. Obsidian gives no
+    // Attach a right-click menu to a rendered GitAsset <img>. Obsidian gives no
     // public way to APPEND to its native image menu (editor-menu doesn't fire for
     // a rendered image widget), so we show our own menu that reproduces the useful
     // actions: Copy image (always), Copy URL (public/CDN only — hidden for private
     // repos, whose URLs wouldn't load for anyone), and Delete.
     attachImageContextMenu(img, originalUrl) {
-        if (!img || img.dataset?.notepixMenu === '1') return;
-        if (img.dataset) img.dataset.notepixMenu = '1';
+        if (!img || img.dataset?.gitAssetMenu === '1') return;
+        if (img.dataset) img.dataset.gitAssetMenu = '1';
         img.addEventListener('contextmenu', (evt) => {
             let ref = this.canonicalizeImageRef(originalUrl);
             if (ref && ref.ambiguous) {
@@ -3136,7 +3158,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             }
             menu.addSeparator?.();
             menu.addItem((item) => {
-                item.setTitle("NotePix: Delete image (GitHub + note)")
+                item.setTitle("GitAsset: Delete image (GitHub + note)")
                     .setIcon("trash")
                     .onClick(() => this.deleteImageByRef(ref, null));
             });
@@ -3242,16 +3264,16 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 constructor(view) {
                     this.view = view;
                     // Patch what's already there.
-                    plugin.patchNotepixImagesIn(view.dom);
+                    plugin.patchGitAssetImagesIn(view.dom);
                     // Watch for late-added images (scroll, live edits).
                     this.observer = new MutationObserver(() => {
-                        plugin.patchNotepixImagesIn(view.dom);
+                        plugin.patchGitAssetImagesIn(view.dom);
                     });
                     this.observer.observe(view.dom, { childList: true, subtree: true });
                 }
                 update(u) {
                     if (u.docChanged || u.viewportChanged) {
-                        plugin.patchNotepixImagesIn(u.view.dom);
+                        plugin.patchGitAssetImagesIn(u.view.dom);
                     }
                 }
                 destroy() {
@@ -3285,13 +3307,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
             };
 
             // Recover malformed links like:
-            // ![198]([obsidian://notepix/assets](obsidian://notepix/v2/.../assets)/file.png)
+            // ![198]([obsidian://git-asset/assets](obsidian://git-asset/v2/.../assets)/file.png)
             // which can appear in DOM as an encoded app:// URL.
-            const recoverMalformedNotepixSrc = (src) => {
+            const recoverMalformedGitAssetSrc = (src) => {
                 if (!src) return null;
                 let candidate = src;
                 if (candidate.startsWith("app://")) {
-                    const idx = candidate.indexOf("%5Bobsidian://notepix/");
+                    let idx = candidate.indexOf("%5Bobsidian://git-asset/");
+                    if (idx < 0) idx = candidate.indexOf("%5Bobsidian://notepix/");
                     if (idx >= 0) {
                         try {
                             candidate = decodeURIComponent(candidate.substring(idx));
@@ -3301,7 +3324,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     }
                 }
 
-                const malformed = candidate.match(/\[obsidian:\/\/notepix\/[^\]]*\]\((obsidian:\/\/notepix\/v2\/[^)]+)\)\/(.+)$/);
+                const malformed = candidate.match(/\[obsidian:\/\/(?:git-asset|notepix)\/[^\]]*\]\((obsidian:\/\/(?:git-asset|notepix)\/v2\/[^)]+)\)\/(.+)$/);
                 if (!malformed) return null;
                 const base = (malformed[1] || "").replace(/\/+$/, "");
                 const tail = (malformed[2] || "").replace(/^\/+/, "");
@@ -3325,7 +3348,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 let src = img.getAttribute("src");
                 if (!src) continue;
 
-                const recovered = recoverMalformedNotepixSrc(src);
+                const recovered = recoverMalformedGitAssetSrc(src);
                 if (recovered) {
                     src = recovered;
                     img.setAttribute("src", recovered);
@@ -3334,8 +3357,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 // PDF/MP3 links are rendered by postProcessMedia, not as images.
                 if (this.getMediaKind(src)) continue;
 
-                if (src.startsWith("obsidian://notepix/")) {
-                    const afterPrefix = src.substring("obsidian://notepix/".length);
+                const linkRest = getObsidianAssetLinkRest(src);
+                if (linkRest !== null) {
+                    const afterPrefix = linkRest;
                     if (afterPrefix.startsWith("v2/")) {
                         // New self-describing format: v2/{owner}/{repo}/{branch}/{path}
                         const parts = afterPrefix.substring(3).split('/');
@@ -3346,7 +3370,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                                 repo: decodeSegmentSafely(parts[1]),
                                 branch: decodeSegmentSafely(parts[2]),
                                 path: parts.slice(3).map(decodeSegmentSafely).join('/'),
-                                type: 'notepix-v2'
+                                type: 'git-asset-v2'
                             });
                         }
                     } else {
@@ -3361,7 +3385,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                             // Legacy links can carry encoded segments (e.g. %20); decode once
                             // so API path encoding below does not double-encode.
                             path: decodePathSafely(afterPrefix),
-                            type: 'notepix-legacy'
+                            type: 'git-asset-legacy'
                         });
                     }
                 } else if (rawSameUserRegex) {
@@ -3447,7 +3471,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             }
 
             let configuredUserRepos = [];
-            const hasLegacyLinks = toProcess.some(item => item?.type === 'notepix-legacy');
+            const hasLegacyLinks = toProcess.some(item => item?.type === 'git-asset-legacy');
             if (hasLegacyLinks && cfgUser && token) {
                 configuredUserRepos = await this.getConfiguredUserRepoList(token);
             }
@@ -3459,7 +3483,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const fetchAndSet = async (item) => {
                 const { img, owner, repo, branch, path, type } = item;
                 let repoCandidates = [repo];
-                if (type === 'notepix-legacy') {
+                if (type === 'git-asset-legacy') {
                     const staticCandidates = Array.isArray(item.fallbackRepos) ? item.fallbackRepos : [];
                     const dynamicCandidates = Array.isArray(configuredUserRepos) ? configuredUserRepos : [];
                     const legacyKey = `${owner}|${branch}|${path}`;
@@ -3547,12 +3571,12 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 }
 
                 if (!resolvedRepo) {
-                    if (type === 'notepix-legacy') {
+                    if (type === 'git-asset-legacy') {
                         const legacyKey = `${owner}|${branch}|${path}`;
                         this.legacyUnresolvedUntil.set(legacyKey, Date.now() + 5 * 60 * 1000);
                     }
                     img.src = errorSvg;
-                    console.error(`NotePix: Failed to fetch image ${owner}/${repo}/${branch}/${path} from candidate repos.`);
+                    console.error(`GitAsset: Failed to fetch image ${owner}/${repo}/${branch}/${path} from candidate repos.`);
                     // T3: when the image belongs to the CONFIGURED repo and still fails,
                     // the token almost certainly can't access that repo (GitHub returns
                     // 404 for private repos a token can't see). Surface ONE clear,
@@ -3562,7 +3586,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                         if (!this._lastAccessNoticeAt || (now - this._lastAccessNoticeAt) > 30000) {
                             this._lastAccessNoticeAt = now;
                             new import_obsidian.Notice(
-                                "NotePix: Couldn't load image(s). Your token may not have access to this repository. " +
+                                "GitAsset: Couldn't load image(s). Your token may not have access to this repository. " +
                                 "Check the token's repository access and that it has 'Contents' permission (Read).",
                                 9000
                             );
@@ -3571,7 +3595,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     return;
                 }
 
-                if (type === 'notepix-legacy') {
+                if (type === 'git-asset-legacy') {
                     const legacyKey = `${owner}|${branch}|${path}`;
                     this.legacyResolvedRepoByKey.set(legacyKey, resolvedRepo);
                     this.legacyUnresolvedUntil.delete(legacyKey);
@@ -3579,13 +3603,13 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
                 // Migrate legacy links only after a successful, concrete resolution.
                 // No guessing: we only rewrite when an exact source path resolves from a known repo.
-                if (type === 'notepix-legacy' && item.legacySrc && context?.sourcePath) {
+                if (type === 'git-asset-legacy' && item.legacySrc && context?.sourcePath) {
                     const encOwner = encodeURIComponent(owner || '');
                     const encRepo = encodeURIComponent(resolvedRepo || '');
                     const encBranch = encodeURIComponent(branch || 'main');
                     const encPath = String(path || '').split('/').map(encodeURIComponent).join('/');
                     if (encOwner && encRepo && encBranch && encPath) {
-                        const v2Url = `obsidian://notepix/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
+                        const v2Url = `obsidian://git-asset/v2/${encOwner}/${encRepo}/${encBranch}/${encPath}`;
                         this.queueLegacyLinkMigration(context.sourcePath, item.legacySrc, v2Url);
                     }
                 }
@@ -3612,7 +3636,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                         for (const addedImg of imgs) {
                             let src = addedImg.getAttribute('src');
                             if (!src) continue;
-                            const recovered = recoverMalformedNotepixSrc(src);
+                            const recovered = recoverMalformedGitAssetSrc(src);
                             if (recovered) {
                                 src = recovered;
                                 addedImg.setAttribute('src', recovered);
@@ -3621,8 +3645,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
                                 this.decorateMediaImage(addedImg, src, { allowPrompt: false });
                                 continue;
                             }
-                            if (!src.startsWith('obsidian://notepix/')) continue;
-                            const afterPrefix = src.substring("obsidian://notepix/".length);
+                            const linkRest = getObsidianAssetLinkRest(src);
+                            if (linkRest === null) continue;
+                            const afterPrefix = linkRest;
                             if (afterPrefix.startsWith("v2/")) {
                                 const parts = afterPrefix.substring(3).split('/');
                                 if (parts.length >= 4) {
@@ -3632,7 +3657,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                                         repo: decodeSegmentSafely(parts[1]),
                                         branch: decodeSegmentSafely(parts[2]),
                                         path: parts.slice(3).map(decodeSegmentSafely).join('/'),
-                                        type: 'notepix-v2'
+                                        type: 'git-asset-v2'
                                     });
                                 }
                             } else {
@@ -3642,7 +3667,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                                     repo: cfgRepo,
                                     branch: this.settings.branchName || 'main',
                                     path: decodePathSafely(afterPrefix),
-                                    type: 'notepix-legacy'
+                                    type: 'git-asset-legacy'
                                 });
                             }
                         }
@@ -3678,7 +3703,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
         if (!kind) return null;
 
         let ref = null;
-        if (src.startsWith('obsidian://notepix/v2/')) {
+        if (getPrivateV2LinkRest(src) !== null) {
             ref = this.canonicalizeImageRef(src);
             if (!ref || ref.ambiguous) return null;
         } else if (/^https?:\/\//i.test(src)) {
@@ -3816,11 +3841,11 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
     createMediaWrapper(kind, label) {
         const wrap = document.createElement('div');
-        wrap.className = `notepix-media-embed notepix-media-${kind}`;
-        wrap.setAttribute('data-notepix-media', kind);
+        wrap.className = `git-asset-media-embed git-asset-media-${kind}`;
+        wrap.setAttribute('data-git-asset-media', kind);
         if (label) wrap.setAttribute('aria-label', label);
         const status = document.createElement('div');
-        status.className = 'notepix-media-status';
+        status.className = 'git-asset-media-status';
         status.textContent = kind === 'pdf' ? 'Loading PDF…' : 'Loading audio…';
         wrap.appendChild(status);
         return wrap;
@@ -3833,8 +3858,8 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
         const existingHost = (typeof img.closest === 'function') ? img.closest('.image-embed') : null;
         if (existingHost) {
-            if (existingHost.dataset?.notepixMediaKind) return true;
-        } else if (img.dataset?.notepixMediaKind) {
+            if (existingHost.dataset?.gitAssetMediaKind) return true;
+        } else if (img.dataset?.gitAssetMediaKind) {
             return true;
         }
 
@@ -3844,14 +3869,14 @@ var MyPlugin = class extends import_obsidian.Plugin {
         const getTokenFn = () => this.getRenderTokenForMedia(allowPrompt);
 
         if (existingHost) {
-            existingHost.dataset.notepixMediaKind = info.kind;
-            existingHost.classList.add('notepix-media-host');
+            existingHost.dataset.gitAssetMediaKind = info.kind;
+            existingHost.classList.add('git-asset-media-host');
             const imageWrapper = existingHost.querySelector('.image-wrapper');
             if (imageWrapper) imageWrapper.style.display = 'none';
             else img.style.display = 'none';
             existingHost.insertBefore(wrapper, existingHost.firstChild);
         } else {
-            img.dataset.notepixMediaKind = info.kind;
+            img.dataset.gitAssetMediaKind = info.kind;
             img.replaceWith(wrapper);
         }
         this.attachMediaContextMenu(wrapper, src, info.ref);
@@ -3867,7 +3892,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
             const audio = document.createElement('audio');
             audio.controls = true;
             audio.preload = 'metadata';
-            audio.className = 'notepix-audio-player';
+            audio.className = 'git-asset-audio-player';
             const showAudio = (url) => {
                 wrapper.replaceChildren(audio);
                 audio.src = url;
@@ -3913,7 +3938,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
 
     renderPdfViewer(wrapper, src, info) {
         const iframe = document.createElement('iframe');
-        iframe.className = 'notepix-pdf-viewer';
+        iframe.className = 'git-asset-pdf-viewer';
         iframe.setAttribute('frameborder', '0');
         iframe.setAttribute('title', info?.ref?.path?.split('/').pop() || 'PDF attachment');
         iframe.src = src;
@@ -3923,20 +3948,20 @@ var MyPlugin = class extends import_obsidian.Plugin {
     showMediaError(wrapper, kind) {
         if (!wrapper) return;
         wrapper.classList.add('is-error');
-        let status = wrapper.querySelector('.notepix-media-status');
+        let status = wrapper.querySelector('.git-asset-media-status');
         if (!status) {
             status = document.createElement('div');
-            status.className = 'notepix-media-status';
+            status.className = 'git-asset-media-status';
             wrapper.replaceChildren(status);
         }
         status.textContent = kind === 'pdf'
-            ? 'Could not load PDF. Check NotePix token and repository access.'
-            : 'Could not load audio. Check NotePix token and repository access.';
+            ? 'Could not load PDF. Check GitAsset token and repository access.'
+            : 'Could not load audio. Check GitAsset token and repository access.';
     }
 
     attachMediaContextMenu(el, originalUrl, ref) {
-        if (!el || el.dataset?.notepixMediaMenu === '1') return;
-        el.dataset.notepixMediaMenu = '1';
+        if (!el || el.dataset?.gitAssetMediaMenu === '1') return;
+        el.dataset.gitAssetMediaMenu = '1';
         el.addEventListener('contextmenu', (evt) => {
             if (!ref || ref.ambiguous) return;
             evt.preventDefault();
@@ -3959,7 +3984,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 menu.addSeparator?.();
             }
             menu.addItem((item) => {
-                item.setTitle("NotePix: Delete attachment (GitHub + note)")
+                item.setTitle("GitAsset: Delete attachment (GitHub + note)")
                     .setIcon("trash")
                     .onClick(() => this.deleteImageByRef(ref, null));
             });
@@ -3986,9 +4011,9 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     if (!content) return { replaced: false, newContent: content };
 
                     // Normalize malformed content that can appear from partial replacements:
-                    // ![198]([obsidian://notepix/assets](obsidian://notepix/v2/.../assets)/file.png)
-                    // -> ![198](obsidian://notepix/v2/.../assets/file.png)
-                    const malformedNestedLink = /!\[([^\]]*)\]\(\[obsidian:\/\/notepix\/[^\]]*\]\((obsidian:\/\/notepix\/v2\/[^)]+)\)\/([^)]+)\)/g;
+                    // ![198]([obsidian://git-asset/assets](obsidian://git-asset/v2/.../assets)/file.png)
+                    // -> ![198](obsidian://git-asset/v2/.../assets/file.png)
+                    const malformedNestedLink = /!\[([^\]]*)\]\(\[obsidian:\/\/(?:git-asset|notepix)\/[^\]]*\]\((obsidian:\/\/(?:git-asset|notepix)\/v2\/[^)]+)\)\/([^)]+)\)/g;
                     let normalizedContent = content.replace(malformedNestedLink, (_m, alt, base, tail) => {
                         const cleanedBase = String(base || '').replace(/\/+$/, '');
                         const cleanedTail = String(tail || '').replace(/^\/+/, '');
@@ -4124,7 +4149,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                     }
                 }
 
-                console.warn(`NotePix: Could not find link for "${fileName}" to replace.`);
+                console.warn(`GitAsset: Could not find link for "${fileName}" to replace.`);
                 resolve(false);
             }, 100);
         });
@@ -4196,7 +4221,7 @@ var MyPlugin = class extends import_obsidian.Plugin {
                 new import_obsidian.Notice(`${relocation.originalName} moved to local-only folder. Please update the link manually.`);
             }
         } catch (e) {
-            console.error('NotePix: Failed to move declined attachment', e);
+            console.error('GitAsset: Failed to move declined attachment', e);
             new import_obsidian.Notice(`Could not move ${file.name} to local folder.`);
         }
     }
@@ -4265,7 +4290,7 @@ var SimpleFolderPickerModal = class extends import_obsidian.Modal {
         const { contentEl } = this;
         contentEl.empty();
         contentEl.createEl('h3', { text: 'Choose a folder' });
-        const list = contentEl.createEl('div', { cls: 'notepix-folder-picker' });
+        const list = contentEl.createEl('div', { cls: 'git-asset-folder-picker' });
         const makeButton = (label, val) => {
             const btn = list.createEl('button', { text: label, cls: 'mod-cta' });
             btn.style.display = 'block';
@@ -4318,7 +4343,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         // UI state: reveal extra folders input only when requested or already set
         this.showExtraFolders = (this.plugin.settings.extraWatchedFolders || "").trim().length > 0;
         // Track last valid upload folder for inline validation
-        this.lastValidUploadFolder = this.plugin.settings.uploadImageFolder || 'notepix-uploads';
+        this.lastValidUploadFolder = this.plugin.settings.uploadImageFolder || 'git-asset-uploads';
     }
     display() {
         const { containerEl } = this;
@@ -4521,7 +4546,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
             .setName("Local file folder")
             .setDesc("The primary folder where files will be saved when you choose not to upload them.")
             .addText(text => text
-                .setPlaceholder("notepix-local")
+                .setPlaceholder("git-asset-local")
                 .setValue(this.plugin.settings.localImageFolder)
                 .onChange(async (value) => {
                     this.plugin.settings.localImageFolder = value;
@@ -4547,18 +4572,18 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
             if (!btn.setIcon) btn.setButtonText("+");
             btn.setTooltip?.("Add more local-only folders");
             btn.onClick(() => {
-                const section = containerEl.querySelector('.notepix-localonly-folders');
+                const section = containerEl.querySelector('.git-asset-localonly-folders');
                 if (!section) renderLocalOnlyRows();
             });
         });
 
         // Anchor where local-only section will render on demand (hidden until plus is clicked)
-        const localOnlyAnchor = containerEl.createDiv({ cls: 'notepix-localonly-anchor' });
+        const localOnlyAnchor = containerEl.createDiv({ cls: 'git-asset-localonly-anchor' });
 
         const renderLocalOnlyRows = () => {
-            const existing = localOnlyAnchor.querySelector('.notepix-localonly-folders');
+            const existing = localOnlyAnchor.querySelector('.git-asset-localonly-folders');
             if (existing) existing.remove();
-            const section = localOnlyAnchor.createDiv({ cls: 'notepix-localonly-folders' });
+            const section = localOnlyAnchor.createDiv({ cls: 'git-asset-localonly-folders' });
             section.createEl('h4', { text: 'Additional local-only folders' });
 
             // Seed model from structured or CSV fallback
@@ -4572,7 +4597,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
 
             const save = async () => {
                 // Enforce mutual exclusivity for non-empty paths only; keep empty rows so +Add works
-                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'notepix-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
+                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'git-asset-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
                 const extra = (Array.isArray(this.plugin.settings.extraWatchedList) && this.plugin.settings.extraWatchedList.length > 0
                     ? this.plugin.settings.extraWatchedList.map(e => e?.path || '')
                     : (this.plugin.settings.extraWatchedFolders || '').split(','))
@@ -4684,17 +4709,17 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
 
         const uploadSetting = new import_obsidian.Setting(containerEl)
             .setName("Upload folder")
-            .setDesc("Default folder where NotePix saves files that will be uploaded.");
+            .setDesc("Default folder where GitAsset saves files that will be uploaded.");
         uploadSetting.addText(text => {
             text
-                .setPlaceholder("notepix-uploads")
-                .setValue(this.plugin.settings.uploadImageFolder || 'notepix-uploads')
+                .setPlaceholder("git-asset-uploads")
+                .setValue(this.plugin.settings.uploadImageFolder || 'git-asset-uploads')
                 .onChange(async (value) => {
                     const val = (value || '').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "").trim();
                     // Build local-only list (structured or CSV or legacy)
                     const localOnly = (Array.isArray(this.plugin.settings.localOnlyList) && this.plugin.settings.localOnlyList.length > 0
                         ? this.plugin.settings.localOnlyList.map(e => e?.path || '')
-                        : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'notepix-local').split(','))
+                        : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'git-asset-local').split(','))
                         .map(s => (s || '').trim())
                         .filter(Boolean)
                         .map(s => s.replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, ""));
@@ -4705,7 +4730,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                         text.inputEl.style.borderColor = 'var(--color-red)';
                         new import_obsidian.Notice("Upload folder cannot be one of the local-only folders.");
                         setTimeout(() => {
-                            text.setValue(this.lastValidUploadFolder || 'notepix-uploads');
+                            text.setValue(this.lastValidUploadFolder || 'git-asset-uploads');
                             text.inputEl.style.borderColor = '';
                         }, 0);
                         return;
@@ -4728,7 +4753,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                     // Conflict check against local-only
                     const localOnly = (Array.isArray(this.plugin.settings.localOnlyList) && this.plugin.settings.localOnlyList.length > 0
                         ? this.plugin.settings.localOnlyList.map(e => e?.path || '')
-                        : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'notepix-local').split(','))
+                        : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'git-asset-local').split(','))
                         .map(s => (s || '').trim())
                         .filter(Boolean)
                         .map(s => s.replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, ""));
@@ -4757,7 +4782,7 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
         }
 
         // Create anchor right below the upload section so extra folders render under the plus button
-        const extraAnchor = containerEl.createDiv({ cls: 'notepix-extra-anchor' });
+        const extraAnchor = containerEl.createDiv({ cls: 'git-asset-extra-anchor' });
         uploadSetting.addExtraButton((btn) => {
             btn.setIcon?.("plus");
             btn.setTooltip?.("Add more folders to watch");
@@ -4798,9 +4823,9 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
             };
 
             const renderRows = () => {
-                const existing = extraAnchor.querySelector('.notepix-extra-folders');
+                const existing = extraAnchor.querySelector('.git-asset-extra-folders');
                 if (existing) existing.remove();
-                const section = extraAnchor.createDiv({ cls: 'notepix-extra-folders' });
+                const section = extraAnchor.createDiv({ cls: 'git-asset-extra-folders' });
 
                 folders.forEach((item, idx) => {
                     const row = new import_obsidian.Setting(section).setName(`Folder ${idx + 1}`);
@@ -4812,10 +4837,10 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                             .onChange(async (val) => {
                                 item.path = val.trim();
                                 // Build conflict sets
-                                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'notepix-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
+                                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'git-asset-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
                                 const localOnly = (Array.isArray(this.plugin.settings.localOnlyList) && this.plugin.settings.localOnlyList.length > 0
                                     ? this.plugin.settings.localOnlyList.map(e => e?.path || '')
-                                    : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'notepix-local').split(','))
+                                    : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'git-asset-local').split(','))
                                     .map(s => (s || '').trim())
                                     .filter(Boolean)
                                     .map(s => s.replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, ""));
@@ -4839,10 +4864,10 @@ var GitHubUploaderSettingTab = class extends import_obsidian.PluginSettingTab {
                         btn.setTooltip?.('Choose folder from vault');
                         btn.onClick(() => {
                             const modal = new VaultFolderSuggestModal(this.app, allFolders, async (picked) => {
-                                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'notepix-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
+                                const uploadNorm = (this.plugin.settings.uploadImageFolder || 'git-asset-uploads').replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, "");
                                 const localOnly = (Array.isArray(this.plugin.settings.localOnlyList) && this.plugin.settings.localOnlyList.length > 0
                                     ? this.plugin.settings.localOnlyList.map(e => e?.path || '')
-                                    : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'notepix-local').split(','))
+                                    : (this.plugin.settings.localOnlyFolders || this.plugin.settings.localImageFolder || 'git-asset-local').split(','))
                                     .map(s => (s || '').trim())
                                     .filter(Boolean)
                                     .map(s => s.replace(/\\\\/g, "/").replace(/^\/+|\/+$/g, ""));
@@ -5068,9 +5093,9 @@ var RepoMismatchModal = class extends import_obsidian.Modal {
         contentEl.createEl("p", {
             text: `Your repository "${this.repoKey}" appears to be private, but some files in this note use public raw URLs that may not load correctly.`
         });
-        contentEl.createEl("p", { text: "How would you like NotePix to handle image URLs going forward?" });
+        contentEl.createEl("p", { text: "How would you like GitAsset to handle image URLs going forward?" });
 
-        const buttonContainer = contentEl.createDiv({ cls: 'notepix-mismatch-buttons' });
+        const buttonContainer = contentEl.createDiv({ cls: 'git-asset-mismatch-buttons' });
         buttonContainer.style.display = 'flex';
         buttonContainer.style.flexDirection = 'column';
         buttonContainer.style.gap = '8px';

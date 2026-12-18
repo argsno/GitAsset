@@ -1,6 +1,6 @@
 # Changelog
 
-All notable changes to NotePix are documented here.
+All notable changes to GitAsset are documented here.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
@@ -8,17 +8,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
-- **PDF and MP3 uploads** — paste or add PDF/MP3 attachments and NotePix uploads them
+- **PDF and MP3 uploads** — paste or add PDF/MP3 attachments and GitAsset uploads them
 to the configured GitHub repo, replaces the local link, and renders them inline
 (PDF viewer / audio player) in Reading View and Live Preview. Private repos use the
 same authenticated in-memory fetch as private images.
 - Upload-all, multi-select delete, orphan review, and link conversion now include
 PDF/MP3 attachments.
-- **Configurable upload types** — Settings → NotePix → *File types to upload* now has
+- **Configurable upload types** — Settings → GitAsset → *File types to upload* now has
   independent toggles for images, PDFs, and MP3s. Disabled types are left to Obsidian
   instead of being uploaded; existing hosted links still render.
 
 ### Changed
+- Renamed the plugin to **GitAsset** (plugin ID `git-asset`); existing
+  `obsidian://notepix/...` private links remain supported.
 - GitHub Contents API uploads are capped at 100 MB with a clear notice.
 
 ## [1.5.1] — 2026-07-15
@@ -43,7 +45,7 @@ Fully backward-compatible. New options are opt-in and default off.
   cleared and the current note re-fetches, so previously-failed images recover without a
   restart.
 - **Clearer error when a token can't access the repo** — instead of only cryptic console
-  404s, NotePix now shows a notice suggesting you check the token's repository access and
+  404s, GitAsset now shows a notice suggesting you check the token's repository access and
   `Contents` permission.
 
 ## [1.5.0] — 2026-07-03
@@ -80,7 +82,7 @@ default**, so existing setups behave exactly as before until you opt in.
 ## [1.4.3] — 2026-03-05
 
 ### Added
-- Safe legacy link migration from `obsidian://notepix/<path>` to the v2 format, applied
+- Safe legacy link migration from `obsidian://git-asset/<path>` to the v2 format, applied
   only after successful repo resolution.
 - Token-based same-user repo discovery for legacy image resolution.
 - Repo candidate limits and cooldowns to reduce repeated checks and latency.
@@ -93,7 +95,7 @@ default**, so existing setups behave exactly as before until you opt in.
 - Deterministic link replacement when filenames repeat (no longer replaces older
   occurrences).
 - Large-image upload stability and performance (replaced expensive base64 construction).
-- Malformed NotePix link sanitization and render robustness in preview flows.
+- Malformed GitAsset link sanitization and render robustness in preview flows.
 
 ### Added
 - Same-user cross-repo raw-link rendering fallback for old links in preview.
@@ -165,13 +167,13 @@ default**, so existing setups behave exactly as before until you opt in.
 - Encrypted GitHub token storage (master password).
 - Optional auto-delete of local images after upload.
 
-[1.5.1]: https://github.com/AyushParkara/NotePix/releases/tag/1.5.1
-[1.5.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.5.0
-[1.4.3]: https://github.com/AyushParkara/NotePix/releases/tag/1.4.3
-[1.4.2]: https://github.com/AyushParkara/NotePix/releases/tag/1.4.2
-[1.4.1]: https://github.com/AyushParkara/NotePix/releases/tag/1.4.1
-[1.4.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.4.0
-[1.3.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.3.0
-[1.2.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.2.0
-[1.1.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.1.0
-[1.0.0]: https://github.com/AyushParkara/NotePix/releases/tag/1.0.0
+[1.5.1]: https://github.com/argsno/GitAsset/releases/tag/1.5.1
+[1.5.0]: https://github.com/argsno/GitAsset/releases/tag/1.5.0
+[1.4.3]: https://github.com/argsno/GitAsset/releases/tag/1.4.3
+[1.4.2]: https://github.com/argsno/GitAsset/releases/tag/1.4.2
+[1.4.1]: https://github.com/argsno/GitAsset/releases/tag/1.4.1
+[1.4.0]: https://github.com/argsno/GitAsset/releases/tag/1.4.0
+[1.3.0]: https://github.com/argsno/GitAsset/releases/tag/1.3.0
+[1.2.0]: https://github.com/argsno/GitAsset/releases/tag/1.2.0
+[1.1.0]: https://github.com/argsno/GitAsset/releases/tag/1.1.0
+[1.0.0]: https://github.com/argsno/GitAsset/releases/tag/1.0.0

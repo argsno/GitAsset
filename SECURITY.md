@@ -1,12 +1,12 @@
 # Security Policy
 
-NotePix handles a **GitHub Personal Access Token (PAT)** with write access to a
+GitAsset handles a **GitHub Personal Access Token (PAT)** with write access to a
 repository, so security is a first-class concern. This document explains how the
 plugin protects your credentials and how to report a vulnerability.
 
-## How NotePix stores your token
+## How GitAsset stores your token
 
-NotePix offers two modes:
+GitAsset offers two modes:
 
 ### Encrypted mode (default, recommended)
 - Your PAT is encrypted with **AES-GCM (256-bit)**.
@@ -46,22 +46,22 @@ repositories — a much larger risk if leaked. Use fine-grained tokens when poss
 
 ## Reporting a vulnerability
 
-If you discover a security vulnerability in NotePix, **please do not open a public
+If you discover a security vulnerability in GitAsset, **please do not open a public
 issue.** Instead:
 
 - Use **GitHub's private vulnerability reporting**:
-  <https://github.com/AyushParkara/NotePix/security/advisories/new>, or
+  <https://github.com/argsno/GitAsset/security/advisories/new>, or
 - Contact the maintainer directly via the profile at
   <https://github.com/AyushParkara>.
 
 Please include:
 - A description of the vulnerability and its impact.
 - Steps to reproduce.
-- The NotePix version and platform (desktop/mobile, OS).
+- The GitAsset version and platform (desktop/mobile, OS).
 
 I aim to acknowledge reports within **7 days** and to address confirmed issues as
 quickly as is practical for a solo-maintained project. Responsible disclosure is
-greatly appreciated — thank you for helping keep NotePix users safe.
+greatly appreciated — thank you for helping keep GitAsset users safe.
 
 ## Supported versions
 
